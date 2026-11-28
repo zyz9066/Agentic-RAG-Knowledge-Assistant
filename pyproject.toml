@@ -23,7 +23,7 @@ package = false
 
 [tool.pyright]
 pythonVersion = "3.11"
-include = ["app", "tests"]
+include = ["app", "tests", "scripts"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -8,6 +8,7 @@ import json
 import os
 import socket
 import subprocess
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Self
@@ -217,6 +218,21 @@ class LocalOllamaLLM(BaseLLM):
             else None
         )
         connection = http.client.HTTPConnection(host, port, timeout=timeout)
+        deadline = time.monotonic() + timeout
+        deadline_expired = threading.Event()
+
+        def interrupt_request() -> None:
+            deadline_expired.set()
+            if connection.sock is not None:
+                try:
+                    connection.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            connection.close()
+
+        timer = threading.Timer(timeout, interrupt_request)
+        timer.daemon = True
+        timer.start()
         try:
             connection.connect()
             if connection.sock is None:
@@ -235,12 +251,15 @@ class LocalOllamaLLM(BaseLLM):
             )
             response = connection.getresponse()
             raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if deadline_expired.is_set() or time.monotonic() >= deadline:
+                raise LocalModelError(
+                    "The local model request timed out.", "local_model_timeout"
+                )
             if response.status != 200 or len(raw) > MAX_RESPONSE_BYTES:
                 raise LocalModelError("The local model service returned an error.")
             result = json.loads(raw)
             if not isinstance(result, dict):
                 raise LocalModelError("The local model returned an invalid response.")
-            return result
         except LocalModelError:
             raise
         except TimeoutError as exc:
@@ -248,9 +267,20 @@ class LocalOllamaLLM(BaseLLM):
                 "The local model request timed out.", "local_model_timeout"
             ) from exc
         except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+            if deadline_expired.is_set() or time.monotonic() >= deadline:
+                raise LocalModelError(
+                    "The local model request timed out.", "local_model_timeout"
+                ) from exc
             raise LocalModelError("The local model service is unavailable.") from exc
         finally:
+            timer.cancel()
+            timer.join()
             connection.close()
+        if deadline_expired.is_set() or time.monotonic() >= deadline:
+            raise LocalModelError(
+                "The local model request timed out.", "local_model_timeout"
+            )
+        return result
 
     def validate_model(self) -> None:
         inventory = self._request("GET", "/api/tags", timeout=5)

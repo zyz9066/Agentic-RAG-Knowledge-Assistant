@@ -3,7 +3,6 @@
 import atexit
 import json
 import sqlite3
-import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -254,6 +253,30 @@ def _refresh_displayed_answer(store: SQLiteKnowledgeStore) -> None:
     st.session_state["question_outcome"] = refreshed
 
 
+@st.fragment(run_every=0.2)
+def _poll_question_job(
+    session_id: str,
+    request_id: str,
+    store: SQLiteKnowledgeStore,
+) -> None:
+    from app.question_workflow import AnswerOutcome
+
+    snapshot = _job_registry().poll(session_id, request_id)
+    if snapshot is None:
+        outcome = AnswerOutcome(status="failed", error_code="workflow_failed")
+    elif snapshot.state == "running":
+        st.info("Processing your question...", icon="spinner")
+        return
+    else:
+        outcome = snapshot.outcome or AnswerOutcome(
+            status="failed", error_code="workflow_failed"
+        )
+
+    st.session_state["question_outcome"] = outcome
+    _refresh_displayed_answer(store)
+    st.rerun()
+
+
 def _render_question_view(config: AppConfig, store: SQLiteKnowledgeStore) -> None:
     st.title("Ask questions")
     st.caption(
@@ -337,32 +360,8 @@ def _render_question_view(config: AppConfig, store: SQLiteKnowledgeStore) -> Non
     request_id = st.session_state.get("question_request_id")
     outcome = st.session_state.get("question_outcome")
     if request_id and outcome is None:
-        from app.question_workflow import AnswerOutcome
-
-        progress = st.status("Processing your question...", state="running")
-        while True:
-            snapshot = _job_registry().poll(session_id, request_id)
-            if snapshot is None:
-                outcome = AnswerOutcome(status="failed", error_code="workflow_failed")
-                break
-            if snapshot.state != "running":
-                outcome = snapshot.outcome or AnswerOutcome(
-                    status="failed", error_code="workflow_failed"
-                )
-                break
-            time.sleep(0.2)
-        progress.update(
-            label=(
-                "Question processing finished."
-                if outcome.status != "failed"
-                else "Question processing failed."
-            ),
-            state="complete" if outcome.status != "failed" else "error",
-            expanded=False,
-        )
-        st.session_state["question_outcome"] = outcome
-    else:
-        outcome = st.session_state.get("question_outcome")
+        _poll_question_job(session_id, request_id, store)
+        return
 
     if outcome is not None:
         from app.question_jobs import _freshen_outcome

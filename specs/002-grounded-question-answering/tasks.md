@@ -191,3 +191,32 @@ automatically.
 - Reviewer-owned readiness markers represent requirements review only; reopen
   them when a later change invalidates a criterion. Do not treat checked
   markers as implementation or verification completion.
+
+## Phase 5: Convergence
+
+- [X] T028 Enforce a total 120-second wall-clock deadline for each Ollama model request rather than relying only on socket inactivity timeouts; close or abort slow responses and add a slow-response test per FR-005 and the plan's local-runtime decision (partial).
+- [ ] T029 Complete browser-level verification of labeled controls, visible keyboard focus, announced status/errors, readable citations, and all required source-freshness interactions and passive-action exclusions; implement a minimal Streamlit component only where native reruns fail, per FR-001/004/012, SC-006/008, and US1/AC17-18 (partial).
+- [X] T030 Include `scripts` in the project Pyright scope and CI Ruff lint/format targets, and keep the documented validation commands aligned, per Constitution IV, the plan's verification gates, and T025 (partial).
+- [X] T031 Extend the explicitly opt-in Langfuse smoke test to exercise a non-sensitive evaluation case with per-run field confirmation, exact source eligibility, and destination authorization; verify only permitted evaluation fields are sent and flush-only delivery remains unconfirmed, per T013 and FR-015/021 (partial).
+- [X] T032 Resolve the unreferenced `evaluation\feature_002\sources\garden.txt` fixture by either justifying and using it in a specified evaluation/test case or removing it, per the plan's evaluation-corpus scope and T024 (unrequested).
+
+## Phase 6: Convergence
+
+- [ ] T033 Add deterministic and browser checks for freshness before publication and after all required state-changing UI actions, verify passive focus/hover/scroll do not trigger checks, and complete keyboard/screen-reader checks for labels, visible focus, announcements, citations, and non-color warnings; add a component only if native reruns fail, per US1/AC16-18, FR-001/004/012, and SC-006/008 (partial).
+- [ ] T034 Run the Windows/Linux Python 3.11-3.13 CI matrix for the final feature state and record measured results or blockers in `specs\002-grounded-question-answering\quickstart.md`, per T027, the plan's verification gates, and the Constitution's Technical and Security Constraints (partial).
+- [ ] T035 Run the opt-in local-model evaluation after the model is manually prepared; have a reviewer assess expected points, displayed claims, citations, and abstention, and record only measured results or unavailable statuses without generating the final report, per SC-002 and the plan's local-model evaluation gate (partial).
+
+## Phase 7: Convergence
+
+- [ ] T036 Complete browser verification of citation freshness before publication and after keyboard/pointer state-changing interactions; verify passive focus, hover, and scrolling do not trigger checks, and complete screen-reader checks for labels, focus, announcements, citations, and non-color warnings, per US1/AC16-18 and SC-006/008 (partial).
+- [X] T037 Add focused Streamlit tests for visible progress through terminal outcomes, UI-level rejection of a second active request, and request/result ownership across reruns, per FR-012/014 and US1/AC11/14 (partial).
+- [ ] T038 Run the Windows/Linux Python 3.11-3.13 CI matrix for the final feature state and record measured results or blockers in `specs\002-grounded-question-answering\quickstart.md`, per T027, the plan's verification gates, and the Constitution's Technical and Security Constraints (partial).
+- [ ] T039 Run the opt-in local-model evaluation after the model is manually prepared; have a reviewer assess expected points, displayed claims, citations, and abstention, and record only measured results or unavailable statuses without generating the final report, per SC-002 and the plan's local-model evaluation gate (partial).
+- [ ] T040 Run the opt-in Langfuse smoke check only with explicit authorization for the test destination; verify permitted payloads and revocation behavior, record explicit acknowledgment or the observed unconfirmed/unavailable state, and do not infer delivery from flush, per SC-005, FR-015/016, and the plan's observability verification gate (partial).
+
+## Phase 8: Convergence
+
+- [ ] T041 Complete browser verification of citation freshness before publication and after every required keyboard/pointer state-changing interaction; verify passive focus, hover, and scrolling do not trigger checks, and complete screen-reader verification for labels, visible focus, announcements, readable citations, and non-color warnings, per US1/AC16-18, FR-001/004/012, and SC-006/008 (partial).
+- [ ] T042 Run the Windows/Linux Python 3.11-3.13 CI matrix for the final feature state and record measured results or authoritative blockers in `specs\002-grounded-question-answering\quickstart.md`, per T027, T038, the plan's verification gates, and the Constitution's Technical and Security Constraints (partial).
+- [ ] T043 Run the opt-in local-model evaluation after the model is manually prepared; have a reviewer assess expected points, every displayed factual claim, citations, missing points, abstention quality, and relevant failures; record only measured or unavailable results without generating the final report, per SC-002, T035/T039, and the plan's local-model evaluation gate (partial).
+- [ ] T044 Run the opt-in Langfuse smoke check only with explicit authorization for the test destination; verify permitted payload fields, independent revocation behavior, and explicit server acknowledgment tied to the trace, recording unconfirmed or unavailable whenever acknowledgment is absent and never inferring delivery from queueing or flush, per SC-005, T040, FR-015/016, and the plan's observability verification gate (partial).

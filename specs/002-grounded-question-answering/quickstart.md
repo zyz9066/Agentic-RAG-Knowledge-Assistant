@@ -63,12 +63,29 @@ download is required for the default suite.
 
 ### Observed verification
 
-On Windows with Python 3.13.18, the latest offline run reported **140 passed
-and 3 skipped**. The three skips were opt-in credentialed model/trace checks.
-Ruff lint, Ruff formatting, Pyright, the evaluator module's `--help` command,
-and `git diff --check` all passed. Live model/Langfuse checks, manual
-keyboard/screen-reader checks, and the Linux/Python 3.11-3.13 CI matrix were
-not run; no result is claimed for them.
+On Windows with Python 3.13.18, the latest complete offline suite reported **148 passed
+and 4 skipped**. The skips were opt-in model and Langfuse checks. Ruff lint,
+Ruff formatting, Pyright, the evaluator help command
+(`uv run --locked python -m scripts.evaluate_feature_002 --help`), and
+`git diff --check` passed. An isolated localhost browser spot-check confirmed
+labeled question controls, a visible focus-border change, keyboard activation
+of blank-question validation and submission, and processing/no-knowledge
+messages exposed with status semantics in the browser accessibility snapshot.
+The full browser freshness interaction matrix and actual screen-reader checks
+were not run.
+The deterministic UI lifecycle test also verifies visible progress, rejection
+of a second active submission, request ownership across reruns, and the
+no-knowledge terminal result.
+A final isolated loopback browser spot-check repeated blank-question
+validation, text entry, pointer submission, processing status, no-knowledge
+terminal status, and the separate trace-unavailable diagnostic. The page
+exposed labeled Question and Submit controls and status text. It did not
+exercise the complete source-freshness interaction matrix or a real
+screen-reader audit.
+No configured Ollama executable or Langfuse endpoint/credentials were
+available, so no live model evaluation or external trace was sent. The
+Windows/Linux Python 3.11-3.13 CI matrix was not run; no result is claimed
+for it.
 
 ## Manual question and source-change checks
 
@@ -179,4 +196,20 @@ explicit server acknowledgment:
 ```powershell
 $env:RUN_LANGFUSE_QUESTION_TESTS = "1"
 uv run --locked pytest tests\integration\test_live_question_trace.py
+```
+
+The same opt-in suite can also send the non-sensitive `orchard-hives`
+evaluation question and its verified `orchard.txt` chunk IDs. This requires
+separate per-run field confirmation and destination authorization; the test
+captures the outbound SDK request to assert that it contains only the approved
+question and source identifiers, without document text or digests. It still
+reports delivery as `unconfirmed` after flush:
+
+```powershell
+$env:RUN_LANGFUSE_QUESTION_TESTS = "1"
+$env:CONFIRM_LANGFUSE_EVALUATION_FIELDS = "1"
+$env:AUTHORIZE_LANGFUSE_EVALUATION_EXPORT = "1"
+uv run --locked pytest tests\integration\test_live_question_trace.py
+Remove-Item Env:CONFIRM_LANGFUSE_EVALUATION_FIELDS
+Remove-Item Env:AUTHORIZE_LANGFUSE_EVALUATION_EXPORT
 ```

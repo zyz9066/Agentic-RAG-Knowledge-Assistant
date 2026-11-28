@@ -171,20 +171,24 @@ def run_question_request(request: QuestionRequest) -> AnswerOutcome:
     ) as operation:
         try:
             store = SQLiteKnowledgeStore(database)
-            try:
-                embeddings = LocalEmbeddings(
-                    config.embedding_model,
-                    config.model_cache_dir,
-                    local_files_only=True,
-                )
-            except EmbeddingError:
-                outcome = AnswerOutcome(
-                    status="failed", error_code="provider_unavailable"
-                )
-                operation.set_status("failed")
-                with operation.step("outcome"):
-                    pass
+            if store.has_documents():
+                try:
+                    embeddings = LocalEmbeddings(
+                        config.embedding_model,
+                        config.model_cache_dir,
+                        local_files_only=True,
+                    )
+                except EmbeddingError:
+                    outcome = AnswerOutcome(
+                        status="failed", error_code="provider_unavailable"
+                    )
+                    operation.set_status("failed")
+                    embeddings = None
+            else:
                 embeddings = None
+                with operation.step("retrieval"):
+                    pass
+                outcome = AnswerOutcome(status="no_knowledge")
             evaluation_case = None
             verifier: EvaluationSourceVerifier | None = None
             if embeddings is not None and request.evaluation_case_id:
@@ -257,8 +261,8 @@ def run_question_request(request: QuestionRequest) -> AnswerOutcome:
                     )
                 if outcome.status == "failed":
                     operation.set_status("failed")
-                with operation.step("outcome"):
-                    pass
+            with operation.step("outcome"):
+                pass
         except RetrievalError as exc:
             outcome = AnswerOutcome(status="failed", error_code=exc.code)
             operation.set_status("failed")

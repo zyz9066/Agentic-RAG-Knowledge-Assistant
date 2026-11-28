@@ -6,6 +6,7 @@ from streamlit import config as streamlit_config
 from streamlit.testing.v1 import AppTest
 
 from app import embeddings
+from app.question_jobs import JobSnapshot
 from app.question_workflow import AnswerOutcome, Citation, SupportedClaim
 from app.retrieval import new_operation_id, retrieve_versioned
 from app.storage import Chunk, SQLiteKnowledgeStore
@@ -92,6 +93,86 @@ def test_input_edit_does_not_repeat_or_submit_question(
     assert not app.button(key="submit_question").value
 
 
+def test_active_question_shows_progress_and_rejects_another_submission(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure(monkeypatch, tmp_path)
+
+    class RunningRegistry:
+        def __init__(self) -> None:
+            self.accepted_request_id: str | None = None
+            self.submission_attempts: list[str] = []
+            self.poll_requests: list[tuple[str, str]] = []
+            self.complete = False
+
+        def submit(
+            self,
+            _session_id: str,
+            request_id: str,
+            *_args: object,
+        ) -> bool:
+            self.submission_attempts.append(request_id)
+            if self.accepted_request_id is not None:
+                return False
+            self.accepted_request_id = request_id
+            return True
+
+        def poll(self, session_id: str, request_id: str) -> JobSnapshot | None:
+            self.poll_requests.append((session_id, request_id))
+            if request_id != self.accepted_request_id:
+                return None
+            if self.complete:
+                return JobSnapshot(
+                    session_id,
+                    request_id,
+                    "no_knowledge",
+                    AnswerOutcome(status="no_knowledge"),
+                )
+            if len(self.poll_requests) > 4:
+                return JobSnapshot(
+                    session_id,
+                    request_id,
+                    "failed",
+                    AnswerOutcome(status="failed", error_code="workflow_failed"),
+                )
+            return JobSnapshot(session_id, request_id, "running", None)
+
+    registry = RunningRegistry()
+    monkeypatch.setattr("app.question_jobs.QuestionJobRegistry", lambda: registry)
+
+    app = AppTest.from_file(str(_APP)).run()
+    app.segmented_control(key="app_view").set_value("Ask questions").run()
+    app.text_area(key="question_input").set_value("First question").run()
+    app.button(key="submit_question").click().run()
+
+    assert not app.exception
+    assert any("Processing your question..." in item.value for item in app.info)
+    assert len(registry.poll_requests) == 1
+    first_request_id = registry.accepted_request_id
+    assert first_request_id is not None
+    assert app.session_state["question_request_id"] == first_request_id
+
+    app.text_area(key="question_input").set_value("Second question").run()
+    app.button(key="submit_question").click().run()
+
+    assert not app.exception
+    assert len(registry.submission_attempts) == 2
+    assert len(registry.poll_requests) == 3
+    assert all(
+        request_id == first_request_id for _, request_id in registry.poll_requests
+    )
+    assert app.session_state["question_request_id"] == first_request_id
+    assert any("A question is already processing" in item.value for item in app.info)
+
+    registry.complete = True
+    app.run()
+
+    assert not app.exception
+    assert app.session_state["question_request_id"] == first_request_id
+    assert any("No indexed knowledge is available." in item.value for item in app.info)
+
+
 def test_displayed_claim_is_removed_after_source_changes_on_app_rerun(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -138,6 +219,109 @@ def test_displayed_claim_is_removed_after_source_changes_on_app_rerun(
     assert outcome.status == "abstained"
     assert outcome.supported_claims == []
     assert "source changed" in outcome.missing_explanation
+
+
+@pytest.mark.parametrize("interaction", ["question-edit", "navigation", "submission"])
+def test_state_changing_question_interactions_refresh_citations(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    interaction: str,
+) -> None:
+    _configure(monkeypatch, tmp_path)
+    store = SQLiteKnowledgeStore(tmp_path / "knowledge" / "knowledge.sqlite3")
+    store.replace(
+        "facts.txt",
+        "test-embedding-v1",
+        [Chunk("0", "The lake is north.", (1.0,) + (0.0,) * 15, None)],
+    )
+    evidence = retrieve_versioned(
+        store,
+        StubLocalEmbeddings("unused", tmp_path),
+        "Where is the lake?",
+        5,
+        new_operation_id(),
+    )[0]
+    citation = Citation(
+        filename=evidence.evidence.filename,
+        chunk_id=evidence.evidence.chunk_id,
+        revision=evidence.revision,
+        digest=evidence.digest,
+        document_id=evidence.document_id,
+    )
+    app = AppTest.from_file(str(_APP)).run()
+    app.segmented_control(key="app_view").set_value("Ask questions").run()
+    app.session_state["question_request_id"] = "request"
+    app.session_state["question_outcome"] = AnswerOutcome(
+        status="complete",
+        supported_claims=[
+            SupportedClaim("The lake is north.", [citation]),
+        ],
+    )
+    store.replace(
+        "facts.txt",
+        "test-embedding-v1",
+        [Chunk("0", "The lake is south.", (1.0,) + (0.0,) * 15, None)],
+    )
+
+    if interaction == "question-edit":
+        app.text_area(key="question_input").set_value("Edited question").run()
+    elif interaction == "submission":
+        app.button(key="submit_question").click().run()
+    else:
+        app.segmented_control(key="app_view").set_value("Upload").run()
+
+    assert not app.exception
+    outcome = app.session_state["question_outcome"]
+    assert outcome.status == "abstained"
+    assert outcome.supported_claims == []
+    assert "source changed" in outcome.missing_explanation
+    assert app.session_state["question_request_id"] == "request"
+    if interaction == "question-edit":
+        assert not app.button(key="submit_question").value
+    elif interaction == "submission":
+        assert any("Enter a question" in item.value for item in app.info)
+
+
+def test_supported_claims_render_readable_source_references(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure(monkeypatch, tmp_path)
+    store = SQLiteKnowledgeStore(tmp_path / "knowledge" / "knowledge.sqlite3")
+    store.replace(
+        "facts.txt",
+        "test-embedding-v1",
+        [Chunk("0", "The lake is north.", (1.0,) + (0.0,) * 15, None)],
+    )
+    evidence = retrieve_versioned(
+        store,
+        StubLocalEmbeddings("unused", tmp_path),
+        "Where is the lake?",
+        5,
+        new_operation_id(),
+    )[0]
+    citation = Citation(
+        filename=evidence.evidence.filename,
+        chunk_id=evidence.evidence.chunk_id,
+        revision=evidence.revision,
+        digest=evidence.digest,
+        document_id=evidence.document_id,
+    )
+    app = AppTest.from_file(str(_APP)).run()
+    app.segmented_control(key="app_view").set_value("Ask questions").run()
+    app.session_state["question_request_id"] = "request"
+    app.session_state["question_outcome"] = AnswerOutcome(
+        status="complete",
+        supported_claims=[
+            SupportedClaim("The lake is north.", [citation]),
+        ],
+    )
+
+    app.run()
+
+    assert not app.exception
+    assert any(item.value == "The lake is north." for item in app.text)
+    assert any(item.value == "Sources: facts.txt (chunk 0)" for item in app.text)
 
 
 def test_failed_outcome_renders_safe_guidance_and_operation_id(

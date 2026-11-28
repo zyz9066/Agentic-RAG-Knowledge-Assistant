@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from typing import Self
 
 import pytest
@@ -179,6 +181,53 @@ def test_request_timeout_has_a_controlled_error_code(
         LocalOllamaLLM(model="qwen2.5:7b")._request("GET", "/api/tags")
 
     assert error.value.code == "local_model_timeout"
+
+
+def test_request_enforces_total_deadline_for_trickling_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed = threading.Event()
+    received_chunks: list[bytes] = []
+
+    class SlowResponse:
+        status = 200
+
+        def read(self, _limit: int) -> bytes:
+            while not closed.wait(0.005):
+                received_chunks.append(b"x")
+            raise OSError("connection closed at the request deadline")
+
+    class FakeSocket:
+        def getpeername(self) -> tuple[str, int]:
+            return "127.0.0.1", 11434
+
+        def shutdown(self, _how: int) -> None:
+            closed.set()
+
+    class SlowConnection:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            self.sock = FakeSocket()
+
+        def connect(self) -> None:
+            pass
+
+        def request(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def getresponse(self) -> SlowResponse:
+            return SlowResponse()
+
+        def close(self) -> None:
+            closed.set()
+
+    monkeypatch.setattr("app.local_model.http.client.HTTPConnection", SlowConnection)
+    started = time.monotonic()
+    with pytest.raises(LocalModelError) as error:
+        LocalOllamaLLM(model="qwen2.5:7b")._request("GET", "/api/tags", timeout=0.05)
+
+    assert error.value.code == "local_model_timeout"
+    assert received_chunks
+    assert time.monotonic() - started < 0.5
 
 
 def test_owned_runtime_disables_cloud_and_environment_proxies(
