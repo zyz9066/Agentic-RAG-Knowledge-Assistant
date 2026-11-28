@@ -11,8 +11,10 @@ than creating a duplicate skill. Define an explicit, privacy-preserving
 evidence review and report workflow, with readiness and overwrite approval
 gates and an individual assessment for each assignment-suggested metric.
 Verify the skill contract offline and document the separate, explicitly
-authorized agent-execution check; neither planning nor implementation
-generates the actual report.
+authorized agent-execution check. Require a small deterministic helper for
+readiness, metric validation, and report publication so core decisions can be
+exercised offline; neither planning nor implementation generates the actual
+report.
 
 ## Technical Context
 
@@ -27,18 +29,23 @@ does not change or require its SDK or configuration.
 summaries, and the user-approved Markdown report at
 `reports/rag-evaluation-report.md`. Tests use isolated temporary paths.
 
-**Testing**: Offline pytest contract checks with synthetic data and the
-existing network-denial fixture; separate explicit human-driven checks for
-agent behavior. No live model or Langfuse call by default.
+**Testing**: Offline pytest checks execute the helper with synthetic data,
+temporary paths, and the existing network-denial fixture; metadata and skill
+wiring are also checked. Separate explicit human-driven checks cover agent
+behavior. No live model or Langfuse call by default.
 
-**Target Platform**: Supported Copilot skill hosts; primary documented target
-is VS Code. Repository checks run on the project's Windows/Linux environments.
+**Target Platform**: VS Code with the Copilot harness. Discovery of the
+existing `.agents/skills` location and frontmatter behavior are not yet
+verified; if discovery fails, resolve it within the assignment's permitted
+locations without duplicate registrations, or report a compatibility blocker.
+Repository checks run on the project's Windows/Linux environments.
 
 **Project Type**: Repository-scoped, user-invocable agent skill for an existing
 Python RAG application; no new application UI or service.
 
-**Performance Goals**: No latency target specified; avoid claiming an
-unmeasured service level.
+**Performance Goals**: Report-size and response-time targets are not specified
+and are deferred until required by a user or deployment; do not omit required
+metrics or claim an unmeasured service level.
 
 **Constraints**: Explicit invocation and readiness; no live model or
 Langfuse access without separate authorization; no secrets or unauthorized
@@ -54,8 +61,8 @@ platform or continuously running service.
 |-----------|-----------------|-------------|
 | Evidence and provenance | Pass: require sources, methods, limitations and abstention from unsupported claims. | Pass: metric and report contracts preserve evidence type and provenance; inputs are untrusted. |
 | Security and privacy | Pass: explicit access/overwrite approval and content minimization. | Pass: no `.env` reads, external calls or model runs by default; report disclosure is separately constrained. |
-| Modular Python architecture | Pass: change the skill rather than application orchestration. | Pass: reuse current evidence and keep deterministic test checks separate; no new agent or service. |
-| Verifiable quality | Pass: offline checks and honest unavailable statuses. | Pass: automated contract checks are distinguished from agent behavior checks; missing live evidence is not a pass. |
+| Modular Python architecture | Pass: change the skill rather than application orchestration. | Pass: a small local helper owns deterministic report decisions; no new agent or service. |
+| Verifiable quality | Requires executable offline checks for core behavior. | Planned: test the actual helper offline; agent and host behavior remain separately unverified until authorized checks. |
 | Observable, reliable workflows | Pass: preserve existing workflow tracing and inspect only permitted evidence. | Pass: no tracing redesign; distinguish flush from independently confirmed delivery and surface write errors. |
 
 No constitution exception is proposed.
@@ -73,7 +80,7 @@ specs/003-rag-evaluation-report/
 ├── quickstart.md
 ├── contracts/
 │   └── report-skill.md
-└── tasks.md              # Future /speckit-tasks output; not created here
+└── tasks.md
 ```
 
 ### Source Code (repository root)
@@ -82,15 +89,34 @@ specs/003-rag-evaluation-report/
 .agents/skills/rag-evaluation-report/SKILL.md  # Existing skill to update
 evaluation/feature_002/cases.jsonl             # Existing input, read-only
 scripts/evaluate_feature_002.py                # Existing observation format
-tests/                                         # Focused offline contract checks
+scripts/rag_evaluation_report.py               # Planned deterministic helper
+tests/                                         # Focused offline behavior checks
 reports/rag-evaluation-report.md               # Future user-requested output
 README.md                                      # Focused usage guidance
 ```
 
 **Structure Decision**: Keep the existing project skill and reuse existing
-evaluation artifacts. Add only focused tests and documentation needed for this
-contract; do not introduce a new UI, database, external evaluator, or
-application workflow. Design details are in [research.md](./research.md),
+evaluation artifacts. Add one small local helper, focused tests and
+documentation; do not introduce a new UI, database, external evaluator, or
+application workflow. The skill must invoke the helper for readiness and
+publication, passing structured inputs via standard input or private temporary
+files rather than sensitive command-line arguments. The helper decides
+readiness again at publication, validates all individual metric entries and
+their status-dependent fields, rejects undisclosable references and claims
+contradicted by supplied flags, renders the report from structured content, and
+publishes it. It must not claim to verify the truth or disclosure authorization
+of agent-supplied evidence or free text. The agent remains responsible for
+obtaining user decisions and assessing evidence and privacy. Resolve any host
+discovery failure within the assignment's permitted locations and retain one
+registration. Stage report content in the same filesystem. For a target
+observed absent, use an atomic no-clobber publication operation (such as
+linking a closed staged file into
+place where supported); if the target appears, preserve it and require fresh
+approval. Never fall back to a partial or overwriting creation. For an approved
+existing target, use atomic replacement when available; stop if the necessary
+operation is unavailable. A pre-replace
+change check detects some concurrent modifications but cannot prevent all
+unrelated writers from racing it. Design details are in [research.md](./research.md),
 [data-model.md](./data-model.md), and
 [report-skill.md](./contracts/report-skill.md).
 

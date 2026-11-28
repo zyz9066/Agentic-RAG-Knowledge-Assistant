@@ -14,6 +14,9 @@
 
 - Q: How thoroughly should the report account for the individual metrics listed in the assignment? → A: Account for each individually as measured, unavailable, or not applicable, explaining unavailable and not-applicable cases.
 - Q: If the skill cannot verify that the application has been implemented and tested, what should it do before generating a report? → A: Ask the evaluator to confirm; proceed only if confirmed, and disclose missing evidence.
+- Q: What evidence should establish that implementation and testing occurred? → A: Identifiable implementation and a recorded relevant test run for the same revision; otherwise ask for confirmation.
+- Q: How should a report changed after overwrite approval be handled? → A: If a change is detected, stop and request fresh approval, disclosing the remaining race limitation.
+- Q: Which local evidence may be inspected by default? → A: Shareable project artifacts; ask before reading local run results or trace summaries unless explicitly supplied.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -26,9 +29,12 @@ its measured quality, limitations, and next steps.
 **Why this priority**: An evidence-based report provides a usable assessment
 without presenting missing or inaccessible results as established facts.
 
-**Independent Test**: Explicitly request a report using a controlled set of
-available and missing evidence, then inspect the report and its cited sources.
-This delivers an assessment without requiring live model or trace services.
+**Independent Test**: Exercise the report's deterministic readiness, metric
+validation, and publication behavior offline with controlled evidence and
+temporary paths. Separately, after implementation and testing, an authorized
+evaluator may explicitly invoke the skill in an isolated host workspace and
+inspect a synthetic report and its sources. Offline checks do not prove host or
+agent behavior; neither check generates the actual project report.
 
 **Acceptance Scenarios**:
 
@@ -65,6 +71,24 @@ This delivers an assessment without requiring live model or trace services.
     **When** the evaluator requests a report, **Then** the skill asks for
     confirmation and proceeds only if confirmed, disclosing the missing
     evidence without treating confirmation as a test result.
+11. **Given** a recorded relevant test run is tied to the evaluated revision,
+    **When** readiness is assessed, **Then** its actual outcome is disclosed
+    rather than assumed to have passed.
+12. **Given** an approved existing report has changed before replacement,
+    **When** the change is detected, **Then** replacement stops and fresh
+    approval is requested.
+13. **Given** replacement fails before it takes effect, **When** the skill
+    reports the failure, **Then** the previously existing report is preserved.
+14. **Given** retrieval judgments or destination-side trace evidence are
+    insufficient, **When** the report assesses the affected result, **Then**
+    it identifies the missing evidence rather than claiming a measurement or
+    confirmed delivery.
+15. **Given** the target was absent when checked but another writer creates
+    it before publication, **When** publication is attempted, **Then** the new
+    target remains unchanged and replacement requires fresh user approval.
+16. **Given** an optional evidence source cannot be read, **When** a report can
+    otherwise be generated safely, **Then** the read failure and its impact
+    are disclosed and unsupported results are not claimed as measured.
 
 ### Edge Cases
 
@@ -82,6 +106,15 @@ This delivers an assessment without requiring live model or trace services.
   unavailable.
 - If a report cannot be written, the evaluator receives an explicit failure
   rather than a success claim.
+- If an optional evidence source is inaccessible or fails to read, surface
+  the failure and its scope, then continue only if a safe, qualified report
+  can be produced; do not claim the source was reviewed.
+- If a previously absent target appears before publication, preserve it and
+  request approval for its observed state before any replacement.
+- If an existing report changes after approval, a last-moment check can detect
+  changes but cannot guarantee protection from unrelated concurrent writers.
+- If the skill is not discoverable in the intended host, report that limitation
+  and do not imply that invocation or automatic-invocation protection works.
 
 ## Requirements *(mandatory)*
 
@@ -98,14 +131,38 @@ This delivers an assessment without requiring live model or trace services.
   generating a report. It MUST stop without confirmation or when either is
   known not to have occurred. Confirmation MUST NOT be presented as a test
   result; missing evidence MUST be disclosed.
+- **FR-002b**: Evidence-based readiness requires identifiable implemented
+  application code and a recorded relevant test run tied to the same evaluated
+  revision. A test definition is not a test run, and a failed run establishes
+  that testing occurred, not that tests passed. If revision identity or
+  working-tree changes cannot be matched to the run, readiness is unverified.
 - **FR-003**: The skill MUST produce a Markdown report at
   `reports/rag-evaluation-report.md` and request user approval before
   overwriting an existing report. Without approval, the existing report MUST
   remain unchanged.
+- **FR-003a**: Approval applies to the existing report state presented for
+  approval. Immediately before replacement, check for changes and, if detected,
+  stop and request fresh approval. Disclose that unrelated writers can still
+  race this check. Stage complete content before replacement and use a
+  same-filesystem atomic replacement when supported; if safe replacement is
+  unavailable, do not overwrite. A failure before replacement takes effect
+  MUST leave the previous report intact; an uncertain outcome MUST be reported
+  as unconfirmed rather than successful.
+- **FR-003b**: When the target was observed absent, publish a complete staged
+  report with an atomic no-clobber operation. If another target appears, leave
+  it unchanged and request approval for the newly observed state before
+  replacement. If safe no-clobber publication is unavailable, stop and
+  surface the failure; do not fall back to an overwriting or partial write.
 - **FR-004**: The skill MUST review available project specifications, test
   results, evaluation cases and reviewed outcomes, relevant configuration,
   and authorized Langfuse trace summaries, reusing existing evaluation
   artifacts when available.
+- **FR-004a**: By default, inspect project artifacts intended for sharing,
+  such as specifications, source and test definitions, example configuration,
+  and bundled evaluation cases. Local run results and saved trace summaries
+  require explicit permission unless the evaluator supplied them for this
+  report. Never read environment files containing credentials. Permission to
+  inspect does not authorize disclosure of their contents.
 - **FR-005**: The skill MUST use the user's Homework 03 report as a basis for
   metric selection when available; otherwise it MUST disclose its absence
   without inventing its contents.
@@ -132,9 +189,26 @@ This delivers an assessment without requiring live model or trace services.
   supporting source, measurement method, and relevant limitations. The report
   MUST NOT claim missing tests, datasets, or traces have passed or fabricate
   measurements.
+- **FR-007a**: Retrieval measures require recorded retrieval results and
+  relevance judgments at the stated source or chunk granularity. For ranked
+  metrics, record ranking, cutoff when applicable, and sufficient judgments:
+  precision and hit rate need judgments sufficient for the evaluated top-k;
+  recall and coverage need the relevant set or expected items for their
+  denominator; reciprocal rank needs judgments through the first relevant
+  result or the evaluated ranking; and nDCG needs relevance grades and an
+  independently defined ideal ranking for the evaluated relevance set.
+  Context relevance needs judgments for the evaluated context. Binary grades
+  may be used where appropriate. Describe the eligible cases and any labeled
+  pool, exclude undefined denominators with an explicit count, and never
+  treat an unjudged item as irrelevant. If inputs are insufficient, mark the
+  affected measurement unavailable and explain what is missing.
 - **FR-008**: The report MUST distinguish deterministic test results, model
   observations, human-reviewed outcomes, and live trace evidence; a successful
   trace flush alone MUST NOT be described as confirmed delivery.
+- **FR-008a**: Delivery is confirmed only by independently recorded,
+  authorized destination-side evidence, such as a sanitized trace summary or
+  export matching the relevant trace or request identifier. Without it,
+  delivery remains unconfirmed; a flush or identifier alone is insufficient.
 - **FR-009**: The report MUST identify missing or incomplete evidence,
   data-quality concerns, limitations, privacy considerations, and recommended
   next experiments, and limit conclusions to what the evidence supports.
@@ -142,8 +216,16 @@ This delivers an assessment without requiring live model or trace services.
   exclude secrets, unnecessary personal information, and document content or
   questions not authorized for disclosure; and MUST NOT contact Langfuse or
   run live models without explicit authorization.
+- **FR-010a**: Do not disclose sensitive paths, filenames, or identifiers.
+  Use report-local aliases for sensitive source references and describe their
+  type and scope without revealing the mapping; if even that is not authorized,
+  omit the reference and explain the resulting provenance limitation.
 - **FR-011**: The skill MUST surface report generation or writing failures
   explicitly and MUST NOT represent an incomplete report as successful.
+- **FR-011a**: A failure to read optional evidence MUST be surfaced and
+  disclosed in any resulting report. If a safe, qualified report is still
+  possible, continue with affected metrics unavailable as appropriate;
+  otherwise stop and report the generation failure.
 
 ### Key Entities *(include if feature involves data)*
 
@@ -159,10 +241,11 @@ This delivers an assessment without requiring live model or trace services.
 
 ### Measurable Outcomes
 
-- **SC-001**: In all acceptance checks where readiness is established and any
-  necessary overwrite approval is granted, an explicit report request
-  produces a report at the designated location, while upload, question
-  answering, and implementation alone produce none.
+- **SC-001**: In all acceptance checks where readiness is established, any
+  necessary overwrite approval and safe-replacement conditions are met, and
+  no write failure occurs, an explicit report request produces a report at
+  the designated location, while upload, question answering, and
+  implementation alone produce none.
 - **SC-002**: In all reviewed reports, 100% of measured metrics identify a
   source, method, result, and relevant limitations; 100% of assignment-suggested
   metrics have an individual assessment, and those marked unavailable or not
@@ -178,6 +261,17 @@ This delivers an assessment without requiring live model or trace services.
 - **SC-006**: In all checks where implementation and testing cannot be
   verified, a report is generated only after evaluator confirmation and
   discloses the missing evidence.
+- **SC-007**: In all checks with insufficient retrieval judgments or no
+  matching destination-side trace evidence, affected applicable retrieval
+  measurements are unavailable and delivery is unconfirmed, respectively.
+- **SC-008**: In all checks where a post-approval report change is detected,
+  replacement stops pending fresh approval. In all simulated failures before
+  replacement takes effect, the prior report remains intact.
+- **SC-009**: In all checks where a target appears after an absent-target
+  observation, publication does not overwrite it without fresh approval.
+- **SC-010**: In all checks with an optional evidence read failure, the failure
+  is surfaced and disclosed in any report, and unsupported results are not
+  presented as measured.
 
 ## Assumptions
 
@@ -188,6 +282,17 @@ This delivers an assessment without requiring live model or trace services.
   content may be reviewed or disclosed.
 - Existing tests and evaluation artifacts are evidence of their own scope,
   not proof of overall application quality or live-service delivery.
+- The target is a VS Code session using the Copilot harness; skill discovery
+  and frontmatter behavior must be checked in that host after implementation.
+  Perform a non-invoking discovery check when possible; if unavailable, record
+  host readiness as unverified, not as a successful compatibility check.
+  If the current skill location is not discovered, report the limitation and
+  resolve discovery without duplicate skill registration or departing from
+  the assignment's permitted skill locations; if that is not possible,
+  surface the compatibility blocker rather than claim success.
+- This one-off report has no specified report-size or response-time limit;
+  setting and measuring such limits is deferred until a user or deployment
+  requires them. Do not truncate required metrics to meet an assumed limit.
 - Redesigning upload, retrieval, question answering, trace consent, or external
   evaluation services, and changing Langfuse configuration without
   authorization, are out of scope.
