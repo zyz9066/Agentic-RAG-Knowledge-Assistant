@@ -11,6 +11,7 @@ from app.observability import (
     TracePermissionManager,
     TraceRecord,
 )
+from tests.conftest import _loopback_allowed
 
 
 def record() -> TraceRecord:
@@ -53,11 +54,14 @@ def test_external_permission_is_opt_in_persistent_and_revocable(tmp_path: Path) 
 @pytest.mark.allow_loopback
 def test_local_confirmation_is_per_process_and_checks_loopback_peer(
     tmp_path: Path,
+    allowed_loopback_endpoints: set[tuple[str, int]],
 ) -> None:
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen()
-    destination = f"http://127.0.0.1:{server.getsockname()[1]}"
+    port = server.getsockname()[1]
+    allowed_loopback_endpoints.add(("127.0.0.1", port))
+    destination = f"http://127.0.0.1:{port}"
     manager = TracePermissionManager(tmp_path / "permissions.sqlite3", destination)
     assert manager.state == "local_unconfirmed"
     assert manager.confirm_local(attested=True)
@@ -85,11 +89,15 @@ def test_hostnames_are_not_treated_as_local_and_proxies_are_bypassed(
 
 
 @pytest.mark.allow_loopback
-def test_route_invalidation_revokes_other_process_confirmations(tmp_path: Path) -> None:
+def test_route_invalidation_revokes_other_process_confirmations(
+    tmp_path: Path, allowed_loopback_endpoints: set[tuple[str, int]]
+) -> None:
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen()
-    destination = f"http://127.0.0.1:{server.getsockname()[1]}"
+    port = server.getsockname()[1]
+    allowed_loopback_endpoints.add(("127.0.0.1", port))
+    destination = f"http://127.0.0.1:{port}"
     database = tmp_path / "permissions.sqlite3"
     first = TracePermissionManager(database, destination)
     second = TracePermissionManager(database, destination)
@@ -99,6 +107,14 @@ def test_route_invalidation_revokes_other_process_confirmations(tmp_path: Path) 
     assert first.state == "local_unconfirmed"
     assert second.state == "local_unconfirmed"
     server.close()
+
+
+def test_loopback_guard_accepts_only_registered_low_port() -> None:
+    allowed_endpoints = {("127.0.0.1", 42743)}
+    assert _loopback_allowed(("127.0.0.1", 42743), allowed_endpoints)
+    assert not _loopback_allowed(("127.0.0.1", 42744), allowed_endpoints)
+    assert not _loopback_allowed(("::1", 42743), allowed_endpoints)
+    assert not _loopback_allowed(("192.0.2.1", 42743), allowed_endpoints)
 
 
 def test_revocation_serializes_against_active_dispatch(tmp_path: Path) -> None:

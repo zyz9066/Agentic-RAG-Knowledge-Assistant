@@ -65,9 +65,26 @@ def knowledge_dir(tmp_path: Path) -> Path:
     return tmp_path / "knowledge"
 
 
+@pytest.fixture
+def allowed_loopback_endpoints() -> set[tuple[str, int]]:
+    return set()
+
+
+def _loopback_allowed(address: Any, endpoints: set[tuple[str, int]]) -> bool:
+    return (
+        isinstance(address, tuple)
+        and len(address) > 1
+        and address[0] in {"127.0.0.1", "::1"}
+        and isinstance(address[1], int)
+        and (address[1] >= 49152 or (address[0], address[1]) in endpoints)
+    )
+
+
 @pytest.fixture(autouse=True)
 def deny_unapproved_network(
-    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    allowed_loopback_endpoints: set[tuple[str, int]],
 ) -> None:
     original_connect = socket.socket.connect
     allow_loopback = request.node.get_closest_marker("allow_loopback") is not None
@@ -78,15 +95,7 @@ def deny_unapproved_network(
     )
 
     def refuse(sock: socket.socket, address: Any) -> object:
-        if (
-            allow_loopback
-            and isinstance(address, tuple)
-            and address
-            and address[0] in {"127.0.0.1", "::1"}
-            and len(address) > 1
-            and isinstance(address[1], int)
-            and address[1] >= 49152
-        ):
+        if allow_loopback and _loopback_allowed(address, allowed_loopback_endpoints):
             return original_connect(sock, address)
         if (
             run_local_model
