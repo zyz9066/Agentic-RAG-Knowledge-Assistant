@@ -98,8 +98,9 @@
   metadata and required helper wiring, and execute a required local helper
   with synthetic evidence and isolated temporary output. The helper implements
   readiness decisions, metric inventory and status-dependent field validation,
-  report rendering and publication; the skill invokes it rather than writing
-  directly. It does not establish evidence truth or disclosure permission.
+  FR-007a retrieval evidence thresholds, report rendering and publication; the
+  skill invokes it rather than writing directly. It does not establish evidence
+  truth or disclosure permission.
   Keep agent-driven behavior validation as a separate user-invoked, opt-in
   manual check after implementation; record it as unverified until performed.
 - **Rationale**: Static checks and fixture validators cannot establish that an
@@ -108,6 +109,13 @@
   forbids generating the actual report during implementation, and live models
   require explicit authorization. A non-invoking host discovery check is
   required when available; otherwise host readiness is unverified.
+- **Final test identity**: After final workspace edits, rerun the focused
+  report-helper and relevant application checks and record their actual
+  outcomes and tested revision/working-tree identity in a protected record
+  outside the evaluated worktree. If a match cannot be established or later
+  changes invalidate it, readiness remains unverified unless checks are
+  repeated on the final state. Existing permission rules apply to later
+  inspection of the local run record.
 - **Alternatives considered**: Claiming agent behavior is proven by scanning
   text is misleading; invoking the real skill automatically in CI violates
   the explicit-invocation boundary.

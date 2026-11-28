@@ -22,7 +22,7 @@ implementation do not invoke the skill or generate the actual report.
 After implementation, run from the repository root:
 
 ```powershell
-uv run --locked pytest tests\unit\test_rag_evaluation_report.py
+uv run --locked pytest tests\unit\test_rag_evaluation_report.py tests\unit\test_question_workflow.py tests\unit\test_retrieval.py
 uv run --locked ruff check scripts\rag_evaluation_report.py tests\unit\test_rag_evaluation_report.py
 uv run --locked ruff format --check scripts\rag_evaluation_report.py tests\unit\test_rag_evaluation_report.py
 uv run --locked pyright
@@ -37,6 +37,45 @@ Also check metadata and required helper wiring. All test writes must remain in
 temporary directories; the repository report target must remain untouched.
 These checks do **not** prove that an agent or host follows the instructions,
 that evidence is truthful, or that disclosure was authorized.
+
+### Retrieval evidence cases
+
+Exercise the helper and rendered report with sufficiently supported examples
+and insufficient inputs for each FR-007a retrieval metric:
+
+- Precision@k and Hit Rate@k: ranked results and judgments sufficient for
+  the evaluated top-k; missing ranks or insufficient judgments are not
+  measured. A known relevant top-k result can establish a hit without treating
+  other unjudged results as irrelevant.
+- Recall@k and chunk coverage: a relevant set or expected items sufficient
+  for the denominator; missing denominators are not measured.
+- MRR: judgments through the first relevant result, or through the evaluated
+  ranking if none is found; incomplete earlier judgments are not measured.
+- nDCG: ranked relevance grades and an independently defined ideal ranking;
+  missing grades or the ideal ranking are not measured.
+- Context relevance: judgments for the evaluated context; missing judgments
+  are not measured.
+
+Check source/chunk granularity, cutoff where applicable, eligible-case and
+labeled-pool scope, and explicit counts for excluded undefined denominators.
+Never convert unjudged items to irrelevant. If the remaining eligible evidence
+is insufficient for a metric, it must appear as `Unavailable` with
+missing-evidence guidance, not as a measured result.
+
+### Record the final test state
+
+After documentation, discovery remediation, and task-status updates are
+complete, rerun the checks above, including the application workflow and
+retrieval tests rather than only the report-helper tests. Record each command,
+scope and actual outcome, plus the revision and a working-tree identity both
+before and after the run. The identity must cover staged and unstaged changes and evaluated
+untracked files; if permitted evidence cannot establish it, do not claim a
+match. Store the record in a protected location outside the evaluated worktree
+without secrets or unnecessary content. Do not equate a failed run with a
+pass. If the state changes during or after the run, including a task-marker
+edit, rerun on the final state and refresh the record or mark the match
+unverified. Later inspection of local run results still requires permission
+unless the evaluator supplies them for the report.
 
 ## Explicit host verification
 

@@ -74,7 +74,11 @@ write the destination directly. The skill remains responsible for asking the
 user for confirmations and permissions, interpreting evidence, and supplying
 authorized, minimized structured inputs to the helper. The helper validates
 readiness again at publication, metric inventory and required status-dependent
-fields, and enforces the publication decisions above. It rejects evidence
+fields, and the FR-007a retrieval evidence thresholds using supplied structured
+inputs. For insufficient retrieval inputs, the final report must mark the
+affected metric unavailable and explain the gap; the helper must not publish
+it as measured. The helper does not establish that supplied judgments are
+correct. It enforces the publication decisions above and rejects evidence
 references not explicitly marked as permitted for disclosure and rejects
 claims contradicted by supplied structured flags, including unresolved
 conflicts or flush-only delivery. It records disclosed optional-read failures

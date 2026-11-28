@@ -30,9 +30,13 @@ summaries, and the user-approved Markdown report at
 `reports/rag-evaluation-report.md`. Tests use isolated temporary paths.
 
 **Testing**: Offline pytest checks execute the helper with synthetic data,
-temporary paths, and the existing network-denial fixture; metadata and skill
-wiring are also checked. Separate explicit human-driven checks cover agent
-behavior. No live model or Langfuse call by default.
+including metric-specific retrieval evidence thresholds, temporary paths, and
+the existing network-denial fixture; metadata and skill wiring are also
+checked. After all intended workspace edits, record actual check outcomes and
+the tested revision and working-tree identity in a protected record outside
+the evaluated worktree. If the state cannot be matched, readiness remains
+unverified. Separate explicit human-driven checks cover agent behavior. No live
+model or Langfuse call by default.
 
 **Target Platform**: VS Code with the Copilot harness. Discovery of the
 existing `.agents/skills` location and frontmatter behavior are not yet
@@ -102,7 +106,8 @@ application workflow. The skill must invoke the helper for readiness and
 publication, passing structured inputs via standard input or private temporary
 files rather than sensitive command-line arguments. The helper decides
 readiness again at publication, validates all individual metric entries and
-their status-dependent fields, rejects undisclosable references and claims
+their status-dependent fields and FR-007a retrieval evidence thresholds using
+the supplied structured inputs, rejects undisclosable references and claims
 contradicted by supplied flags, renders the report from structured content, and
 publishes it. It must not claim to verify the truth or disclosure authorization
 of agent-supplied evidence or free text. The agent remains responsible for
