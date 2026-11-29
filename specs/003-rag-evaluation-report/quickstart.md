@@ -3,6 +3,12 @@
 This is a validation guide for after implementation. Planning and
 implementation do not invoke the skill or generate the actual report.
 
+Current verification: offline helper and application checks have been run;
+fresh-chat slash-command discovery, agent execution, and automatic-invocation
+behavior remain unverified in the intended VS Code Copilot host. VS Code was
+observed, but the fresh-chat discovery check was not performed to avoid
+disturbing an apparent unsent draft.
+
 ## Prerequisites
 
 - Use the repository's supported Python and `uv` environment. Existing
@@ -28,7 +34,7 @@ uv run --locked ruff format --check scripts\rag_evaluation_report.py tests\unit\
 uv run --locked pyright
 ```
 
-The planned test file executes the required helper using synthetic fixtures:
+The test file executes the required helper using synthetic fixtures:
 readiness confirmation and denial, status-dependent metric fields and inventory,
 optional-evidence read failures, no-clobber creation, a newly appeared target,
 declined or stale overwrite approval, and staging/replacement failures. Exercise
@@ -58,6 +64,9 @@ and insufficient inputs for each FR-007a retrieval metric:
 
 Check source/chunk granularity, cutoff where applicable, eligible-case and
 labeled-pool scope, and explicit counts for excluded undefined denominators.
+Check that supplied judgments beyond the cutoff do not contradict the relevant
+total or ideal ranking. An excluded zero-denominator case need not have a
+ranking, but supplied positive judgments must be treated as a conflict.
 Never convert unjudged items to irrelevant. If the remaining eligible evidence
 is insufficient for a metric, it must appear as `Unavailable` with
 missing-evidence guidance, not as a measured result.

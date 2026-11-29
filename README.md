@@ -99,6 +99,25 @@ The evaluator writes one JSONL observation per case to standard output.
 Review fields remain pending; it does not calculate quality metrics or create
 the final evaluation report.
 
+## RAG evaluation report
+
+After implementation and testing, explicitly request `/rag-evaluation-report`
+in the supported Copilot host. The skill is configured for explicit invocation
+and instructs the agent not to run it during upload, questions, or
+implementation; host enforcement remains unverified. It checks readiness, asks
+for confirmation if evidence cannot verify it, and requests approval before
+replacing an existing
+`reports/rag-evaluation-report.md`. It marks unsupported metrics unavailable
+and explains missing evidence rather than inventing results.
+
+Shareable project artifacts may be inspected by default; local run results and
+trace summaries require permission unless supplied for the report. Langfuse
+access and live-model runs require separate authorization. Permission to
+inspect content is not permission to disclose it. The offline checks in
+[the report quickstart](specs/003-rag-evaluation-report/quickstart.md) exercise
+the helper, not actual agent or host behavior; host discovery and explicit
+agent execution must be verified separately.
+
 ## Trace privacy and permissions
 
 Tracing is optional. Configure `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, and
