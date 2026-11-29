@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Self
 
 import pytest
 from streamlit import config as streamlit_config
@@ -93,6 +93,88 @@ def test_input_edit_does_not_repeat_or_submit_question(
     assert not app.button(key="submit_question").value
 
 
+def test_consecutive_questions_reuse_app_owned_runtime_and_registry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app import local_model, question_jobs
+    from app.local_model import LocalModelError, OllamaRuntimeManager
+    from app.question_jobs import QuestionRequest
+
+    _configure(monkeypatch, tmp_path)
+    store = SQLiteKnowledgeStore(tmp_path / "knowledge" / "knowledge.sqlite3")
+    store.replace(
+        "facts.txt",
+        "test-embedding-v1",
+        [Chunk("0", "A test fact.", (1.0,) + (0.0,) * 15, None)],
+    )
+    starts: list[object] = []
+    requests: list[QuestionRequest] = []
+    registries: list[object] = []
+
+    class FakeRuntime:
+        def __init__(self, _executable: str, _host: str) -> None:
+            self.is_running = False
+
+        def __enter__(self) -> Self:
+            if starts:
+                raise LocalModelError(
+                    "Port already occupied", "local_model_config_invalid"
+                )
+            starts.append(self)
+            self.is_running = True
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            self.is_running = False
+
+    class FakeRegistry:
+        def __init__(self) -> None:
+            registries.append(self)
+
+        def submit(
+            self,
+            _session_id: str,
+            _request_id: str,
+            _worker: object,
+            request: QuestionRequest,
+        ) -> bool:
+            requests.append(request)
+            return True
+
+        def poll(self, session_id: str, request_id: str) -> JobSnapshot:
+            return JobSnapshot(
+                session_id,
+                request_id,
+                "no_knowledge",
+                AnswerOutcome(status="no_knowledge"),
+            )
+
+    monkeypatch.setattr("app.local_model.OllamaRuntime", FakeRuntime)
+    manager = OllamaRuntimeManager()
+    monkeypatch.setattr(local_model, "_runtime_manager", manager)
+    monkeypatch.setattr(question_jobs, "_shared_registry", None)
+    monkeypatch.setattr("app.question_jobs.QuestionJobRegistry", FakeRegistry)
+
+    app = AppTest.from_file(str(_APP)).run()
+    app.segmented_control(key="app_view").set_value("Ask questions").run()
+    for question in ("First question", "Second question"):
+        app.text_area(key="question_input").set_value(question).run()
+        app.button(key="submit_question").click().run()
+        assert not app.exception
+
+    second_session = AppTest.from_file(str(_APP)).run()
+    second_session.segmented_control(key="app_view").set_value("Ask questions").run()
+    second_session.text_area(key="question_input").set_value("Another session").run()
+    second_session.button(key="submit_question").click().run()
+    assert not second_session.exception
+
+    assert len(requests) == 3
+    assert all(request.runtime_error_code is None for request in requests)
+    assert len(starts) == 1
+    assert len(registries) == 1
+    manager.close()
+
+
 def test_active_question_shows_progress_and_rejects_another_submission(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -139,7 +221,7 @@ def test_active_question_shows_progress_and_rejects_another_submission(
             return JobSnapshot(session_id, request_id, "running", None)
 
     registry = RunningRegistry()
-    monkeypatch.setattr("app.question_jobs.QuestionJobRegistry", lambda: registry)
+    monkeypatch.setattr("app.question_jobs.get_question_job_registry", lambda: registry)
 
     app = AppTest.from_file(str(_APP)).run()
     app.segmented_control(key="app_view").set_value("Ask questions").run()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import http.client
 import ipaddress
 import json
@@ -140,6 +141,50 @@ class OllamaRuntime:
                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
             )
         return subprocess.Popen(command, **common, start_new_session=True)
+
+
+class OllamaRuntimeManager:
+    """Share one app-owned runtime across Streamlit sessions and reruns."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._runtime: OllamaRuntime | None = None
+        self._key: tuple[str, str] | None = None
+
+    def ensure(self, config: AppConfig) -> str | None:
+        key = (config.ollama_executable, config.ollama_host)
+        with self._lock:
+            if self._runtime is not None:
+                if self._key == key and self._runtime.is_running:
+                    return None
+                self._close()
+            runtime = OllamaRuntime(*key)
+            try:
+                runtime.__enter__()
+            except LocalModelError as exc:
+                return exc.code
+            self._runtime = runtime
+            self._key = key
+            return None
+
+    def _close(self) -> None:
+        if self._runtime is not None:
+            self._runtime.__exit__(None, None, None)
+            self._runtime = None
+            self._key = None
+
+    def close(self) -> None:
+        with self._lock:
+            self._close()
+
+
+_runtime_manager = OllamaRuntimeManager()
+atexit.register(_runtime_manager.close)
+
+
+def ensure_ollama_runtime(config: AppConfig) -> str | None:
+    """Start or reuse the process-owned runtime, returning a safe error code."""
+    return _runtime_manager.ensure(config)
 
 
 def validate_ollama_endpoint(endpoint: str) -> tuple[str, int]:

@@ -1,6 +1,5 @@
 """Loopback-only Streamlit interface for local knowledge indexing."""
 
-import atexit
 import json
 import sqlite3
 from pathlib import Path
@@ -26,47 +25,21 @@ from app.observability import (
 from app.question_errors import user_guidance
 from app.storage import SQLiteKnowledgeStore
 
-_question_jobs = None
-_owned_ollama_runtime = None
-_owned_ollama_runtime_key: tuple[str, str] | None = None
 _EVALUATION_DATASET = (
     Path(__file__).parents[1] / "evaluation" / "feature_002" / "cases.jsonl"
 )
 
 
 def _job_registry():
-    global _question_jobs
-    if _question_jobs is None:
-        from app.question_jobs import QuestionJobRegistry
+    from app.question_jobs import get_question_job_registry
 
-        _question_jobs = QuestionJobRegistry()
-    return _question_jobs
+    return get_question_job_registry()
 
 
 def _ensure_ollama_runtime(config: AppConfig) -> str | None:
-    global _owned_ollama_runtime, _owned_ollama_runtime_key
-    from app.local_model import LocalModelError, OllamaRuntime
+    from app.local_model import ensure_ollama_runtime
 
-    key = (config.ollama_executable, config.ollama_host)
-    if (
-        _owned_ollama_runtime is not None
-        and _owned_ollama_runtime_key == key
-        and _owned_ollama_runtime.is_running
-    ):
-        return None
-    if _owned_ollama_runtime is not None:
-        _owned_ollama_runtime.__exit__(None, None, None)
-        _owned_ollama_runtime = None
-        _owned_ollama_runtime_key = None
-    runtime = OllamaRuntime(config.ollama_executable, config.ollama_host)
-    try:
-        runtime.__enter__()
-    except LocalModelError as exc:
-        return exc.code
-    _owned_ollama_runtime = runtime
-    _owned_ollama_runtime_key = key
-    atexit.register(runtime.__exit__, None, None, None)
-    return None
+    return ensure_ollama_runtime(config)
 
 
 def _load_ui_cases() -> list[dict[str, object]]:

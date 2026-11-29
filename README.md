@@ -65,10 +65,11 @@ ollama list
 
 The application never downloads or falls back to a model. On the first
 submitted question with indexed documents, it starts its own `ollama serve`
-process on the configured loopback address, refuses an already occupied
-port, disables Ollama cloud features and environment proxies for that
-process, and stops it when Streamlit exits. The model pull is a separate
-operator action and requires network access. The default model is several
+process on the configured loopback address and reuses it across questions and
+browser sessions. It refuses an already occupied port, disables Ollama cloud
+features and environment proxies for that process, and stops it when Streamlit
+exits. The model pull is a separate operator action and requires network access.
+The default model is several
 gigabytes; runtime memory and response latency depend on the machine and
 context. The answer model is not used to index documents.
 

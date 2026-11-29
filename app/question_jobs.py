@@ -414,3 +414,16 @@ class QuestionJobRegistry:
         if job.process is not None:
             job.process.close()
             job.process = None
+
+
+_shared_registry: QuestionJobRegistry | None = None
+_shared_registry_lock = threading.Lock()
+
+
+def get_question_job_registry() -> QuestionJobRegistry:
+    """Return the process-wide registry shared by Streamlit reruns."""
+    global _shared_registry
+    with _shared_registry_lock:
+        if _shared_registry is None:
+            _shared_registry = QuestionJobRegistry()
+        return _shared_registry
