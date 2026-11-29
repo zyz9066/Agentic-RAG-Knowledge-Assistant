@@ -19,6 +19,7 @@ def test_launcher_reports_bound_url_or_startup_failure(
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
     port_in_use: bool,
+    allowed_loopback_endpoints: set[tuple[str, int]],
 ) -> None:
     logger = logging.getLogger("uvicorn.error")
     monkeypatch.setattr(logger, "handlers", [logging.StreamHandler()])
@@ -48,6 +49,7 @@ def test_launcher_reports_bound_url_or_startup_failure(
         assert sockets is not None
         port = sockets[0].getsockname()[1]
         bound_ports.append(port)
+        allowed_loopback_endpoints.add(("127.0.0.1", port))
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         try:
             writer.write(
