@@ -9,6 +9,19 @@ _GUIDANCE = {
         "The local model configuration is invalid. Check the loopback-only "
         "Ollama settings and retry."
     ),
+    "local_model_request_rejected": (
+        "Ollama rejected the answer request. Check that the installed Ollama "
+        "version supports chat and structured JSON output, then retry. The "
+        "terminal shows the HTTP status; no prompt or response content is logged."
+    ),
+    "local_model_service_error": (
+        "Ollama failed while processing the answer request. Check its server "
+        "logs and available memory, then retry. The terminal shows the HTTP status."
+    ),
+    "local_model_response_too_large": (
+        "The local model response exceeded the application's size limit. "
+        "Try a narrower question; repeated failures require checking the model."
+    ),
     "input_too_large": (
         "The question and retrieved evidence exceed the model's input limit. "
         "Try a narrower question or reduce the evidence limit."

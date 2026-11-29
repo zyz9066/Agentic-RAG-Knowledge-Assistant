@@ -19,6 +19,17 @@ non-loopback effective bind address. Keep Streamlit's security protections
 enabled. Loopback binding is not authentication against other local processes;
 keep the knowledge directory on an unshared local location.
 
+The launcher uses Streamlit's `st.App` wrapper to stop queued WebSocket sends
+after a disconnect. On Windows it uses the selector event loop for server
+sockets, avoiding Proactor socket-shutdown callbacks. Question workers and
+Ollama still use synchronous process/pipe APIs; no asyncio subprocess support
+is required by the app. Restart through `run.ps1` to apply launcher changes.
+Open the URL printed in the terminal (normally `http://127.0.0.1:8501`);
+the ASGI launcher does not automatically open a browser.
+The console prints startup progress, then `Uvicorn running on <URL>` only after
+the listener binds successfully. Press Ctrl+C to stop; shutdown and process
+exit messages confirm when the server is no longer running.
+
 Settings are read from environment variables; the application does not
 automatically load a `.env` file. See [.env.example](.env.example) for supported
 names. The default database is `data/knowledge/knowledge.sqlite3`, and the local
@@ -79,8 +90,28 @@ use literal `http://127.0.0.1` with an optional port. `OLLAMA_EXECUTABLE` may
 be an executable path if Ollama is not on `PATH`. The app does not load `.env`
 files automatically. Use non-sensitive material for manual model checks.
 
+Ollama HTTP failures report a status code in the terminal without logging
+prompts, response bodies, or credentials. Rejected requests (400/422) and server
+failures (5xx) have separate UI guidance; server failures require checking
+Ollama's logs and available memory. The approximate-token-count warning from
+CrewAI is informational, not an HTTP or answer failure; no native tokenizer
+is available for this adapter.
+
 The Ask Questions view returns claim-level citations and may abstain when
-retrieved evidence is insufficient. A changed source invalidates affected
+retrieved evidence is insufficient. A valid empty draft is a normal abstention,
+not a workflow failure; it requires no verifier model call. Malformed model
+output still produces a workflow failure rather than being treated as abstention.
+Uncited draft claims are excluded as unsupported, and repeated candidate
+references are deduplicated. An answer still requires verified retrieved
+citations; fabricated references or support decisions without citations fail
+validation.
+On submission, "Preparing your question..." appears before local runtime
+startup and worker launch, followed by "Processing your question..." while
+the worker is running. Startup feedback clears on completion or failure.
+Submitting an empty or whitespace-only question clears the previous completed
+result and its request-specific messages before prompting for a question.
+It does not cancel a question that is still processing.
+A changed source invalidates affected
 claims on the next app rerun or interaction; an idle page cannot detect a
 change until that happens. Ordinary question traces exclude question and
 document content. Export remains separately disabled or authorized under the

@@ -174,6 +174,8 @@ class _QuestionFlow(Flow[QuestionFlowState]):
             draft = output.pydantic
             if not isinstance(draft, DraftResult):
                 raise TypeError("Draft output was not structured.")
+            for claim in draft.claims:
+                claim.citation_keys = list(dict.fromkeys(claim.citation_keys))
             self.state.draft = draft
 
     @listen(draft)
@@ -192,6 +194,21 @@ class _QuestionFlow(Flow[QuestionFlowState]):
             if operation
             else nullcontext()
         ):
+            uncited_decisions = [
+                ClaimDecision(
+                    claim_id=claim.claim_id, decision="unsupported", citation_keys=[]
+                )
+                for claim in self.state.draft.claims
+                if not claim.citation_keys
+            ]
+            cited_draft = DraftResult(
+                claims=[
+                    claim for claim in self.state.draft.claims if claim.citation_keys
+                ]
+            )
+            if not cited_draft.claims:
+                self.state.verification = VerificationResult(claims=uncited_decisions)
+                return
             evidence_text, _ = _evidence_context(self.state.evidence)
             agent = _agent(
                 self.state.llm,
@@ -219,7 +236,7 @@ class _QuestionFlow(Flow[QuestionFlowState]):
             )
             task.description = task.description.format(
                 question=self.state.question,
-                draft=self.state.draft.model_dump_json(),
+                draft=cited_draft.model_dump_json(),
                 evidence=evidence_text,
             )
             output = _run_crew(agent, task)
@@ -227,7 +244,9 @@ class _QuestionFlow(Flow[QuestionFlowState]):
             verification = output.pydantic
             if not isinstance(verification, VerificationResult):
                 raise TypeError("Verification output was not structured.")
-            self.state.verification = verification
+            self.state.verification = VerificationResult(
+                claims=[*verification.claims, *uncited_decisions]
+            )
 
     @listen(verify)
     def assemble(self) -> AnswerOutcome:
@@ -254,9 +273,7 @@ def _assemble(
             or claim.claim_id in claim_by_id
         ):
             raise ValueError("Draft claims are malformed.")
-        if not claim.citation_keys or len(set(claim.citation_keys)) != len(
-            claim.citation_keys
-        ):
+        if len(set(claim.citation_keys)) != len(claim.citation_keys):
             raise ValueError("Draft citations are malformed.")
         if any(key not in sources for key in claim.citation_keys):
             raise InvalidCitationError
@@ -268,7 +285,7 @@ def _assemble(
             raise ValueError("Verification claims do not match the draft.")
         claim = claim_by_id[decision.claim_id]
         if (
-            not decision.citation_keys
+            (decision.decision == "supported" and not decision.citation_keys)
             or len(set(decision.citation_keys)) != len(decision.citation_keys)
             or any(
                 key not in claim.citation_keys or key not in sources

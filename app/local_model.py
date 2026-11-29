@@ -6,6 +6,7 @@ import atexit
 import http.client
 import ipaddress
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -28,6 +29,7 @@ MAX_INPUT_TOKENS = 8192
 MAX_OUTPUT_TOKENS = 1024
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 RUNTIME_START_SECONDS = 30
+_LOGGER = logging.getLogger(__name__)
 
 
 class LocalModelError(RuntimeError):
@@ -300,8 +302,25 @@ class LocalOllamaLLM(BaseLLM):
                 raise LocalModelError(
                     "The local model request timed out.", "local_model_timeout"
                 )
-            if response.status != 200 or len(raw) > MAX_RESPONSE_BYTES:
-                raise LocalModelError("The local model service returned an error.")
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise LocalModelError(
+                    "The local model response exceeded the size limit.",
+                    "local_model_response_too_large",
+                )
+            if response.status != 200:
+                _LOGGER.warning(
+                    "Ollama request failed with HTTP status %s.", response.status
+                )
+                code = (
+                    "local_model_request_rejected"
+                    if response.status in {400, 422}
+                    else "local_model_service_error"
+                    if response.status >= 500
+                    else "local_model_unavailable"
+                )
+                raise LocalModelError(
+                    f"The local model service returned HTTP {response.status}.", code
+                )
             result = json.loads(raw)
             if not isinstance(result, dict):
                 raise LocalModelError("The local model returned an invalid response.")

@@ -122,6 +122,179 @@ def test_empty_evidence_is_no_knowledge_without_model_calls() -> None:
     assert llm.calls == []
 
 
+def test_uncited_draft_abstains_without_verifying_an_unsupported_claim() -> None:
+    llm = StubLLM(
+        responses=[
+            _draft(
+                {
+                    "claim_id": "c1",
+                    "text": "The phone number is not provided.",
+                    "citation_keys": [],
+                }
+            )
+        ]
+    )
+
+    outcome = QuestionWorkflow(llm).run(
+        "What is the orchard manager's phone number?",
+        [_evidence("The orchard maintains 18 beehives.", "orchard.txt")],
+    )
+
+    assert outcome.status == "abstained"
+    assert outcome.error_code is None
+    assert outcome.supported_claims == []
+    assert outcome.missing_explanation
+    assert len(llm.calls) == 1
+
+
+def test_uncited_claim_is_excluded_from_verification_and_produces_partial_answer() -> (
+    None
+):
+    llm = StubLLM(
+        responses=[
+            _draft(
+                {"claim_id": "c1", "text": "18 beehives.", "citation_keys": ["E1"]},
+                {
+                    "claim_id": "c2",
+                    "text": "Invented phone number.",
+                    "citation_keys": [],
+                },
+            ),
+            _verification(
+                {"claim_id": "c1", "decision": "supported", "citation_keys": ["E1"]}
+            ),
+        ]
+    )
+
+    outcome = QuestionWorkflow(llm).run(
+        "How many beehives, and what is the manager's phone number?",
+        [_evidence("The orchard maintains 18 beehives.", "orchard.txt")],
+    )
+
+    assert outcome.status == "partial"
+    assert [claim.text for claim in outcome.supported_claims] == ["18 beehives."]
+    assert outcome.missing_explanation
+    assert "Invented phone number." not in prompt_text(llm.calls[1])
+
+
+@pytest.mark.parametrize("decision", ["unsupported", "indeterminate", "supported"])
+def test_verifier_without_supporting_citations_cannot_publish_a_claim(
+    decision: str,
+) -> None:
+    llm = StubLLM(
+        responses=[
+            _draft({"claim_id": "c1", "text": "Phone: 123.", "citation_keys": ["E1"]}),
+            _verification(
+                {"claim_id": "c1", "decision": decision, "citation_keys": []}
+            ),
+        ]
+    )
+
+    outcome = QuestionWorkflow(llm).run(
+        "What is the phone number?", [_evidence("18 beehives.")]
+    )
+
+    assert outcome.supported_claims == []
+    if decision == "supported":
+        assert outcome.status == "failed"
+        assert outcome.error_code == "invalid_citation"
+    else:
+        assert outcome.status == "abstained"
+        assert outcome.error_code is None
+
+
+def test_repeated_draft_citation_keys_are_deduplicated_without_changing_sources() -> (
+    None
+):
+    llm = StubLLM(
+        responses=[
+            _draft(
+                {
+                    "claim_id": "c1",
+                    "text": "18 beehives.",
+                    "citation_keys": ["E1", "E1"],
+                }
+            ),
+            _verification(
+                {"claim_id": "c1", "decision": "supported", "citation_keys": ["E1"]}
+            ),
+        ]
+    )
+    outcome = QuestionWorkflow(llm).run(
+        "How many beehives?", [_evidence("18 beehives.")]
+    )
+
+    assert outcome.status == "complete"
+    assert len(outcome.supported_claims[0].citations) == 1
+
+
+@pytest.mark.parametrize("native_structured_output", [True, False])
+def test_empty_draft_abstains_without_a_verification_model_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    native_structured_output: bool,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    llm = StubLLM(
+        responses=[_draft()], native_structured_output=native_structured_output
+    )
+
+    outcome = QuestionWorkflow(llm).run(
+        "What is the orchard manager's phone number?",
+        [_evidence("The orchard maintains 18 beehives.", "orchard.txt")],
+    )
+
+    assert outcome.status == "abstained"
+    assert outcome.supported_claims == []
+    assert outcome.missing_explanation
+    assert outcome.error_code is None
+    assert len(llm.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "draft_content",
+    [
+        '{"claims":[]}',
+        (
+            '{"claims":[{"claim_id":"c1","text":"No phone number is provided.",'
+            '"citation_keys":[]}]}'
+        ),
+    ],
+)
+def test_local_adapter_no_support_draft_abstains_without_another_chat_request(
+    monkeypatch: pytest.MonkeyPatch,
+    draft_content: str,
+) -> None:
+    from app.local_model import LocalOllamaLLM
+
+    chat_requests: list[object] = []
+
+    def request(
+        _method: str, path: str, payload: object = None, **_kwargs: object
+    ) -> object:
+        if path == "/api/tags":
+            return {"models": [{"name": "qwen2.5:7b"}]}
+        assert path == "/api/chat"
+        chat_requests.append(payload)
+        if len(chat_requests) > 1:
+            raise AssertionError("An uncited draft must not reach the verifier model")
+        return {"message": {"content": draft_content}}
+
+    llm = LocalOllamaLLM(model="qwen2.5:7b")
+    monkeypatch.setattr(llm, "_request", request)
+
+    outcome = QuestionWorkflow(llm).run(
+        "What is the orchard manager's phone number?",
+        [_evidence("The orchard maintains 18 beehives.", "orchard.txt")],
+    )
+
+    assert outcome.status == "abstained"
+    assert outcome.error_code is None
+    assert len(chat_requests) == 1
+    assert isinstance(chat_requests[0], dict)
+    assert "format" in chat_requests[0]
+
+
 @pytest.mark.parametrize(
     ("error_code", "expected_text"),
     [

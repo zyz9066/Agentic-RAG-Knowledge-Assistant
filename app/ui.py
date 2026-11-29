@@ -232,6 +232,9 @@ def _poll_question_job(
     request_id: str,
     store: SQLiteKnowledgeStore,
 ) -> None:
+    if st.session_state.get("question_request_id") != request_id:
+        return
+
     from app.question_workflow import AnswerOutcome
 
     snapshot = _job_registry().poll(session_id, request_id)
@@ -294,41 +297,53 @@ def _render_question_view(config: AppConfig, store: SQLiteKnowledgeStore) -> Non
     session_id = st.session_state.setdefault("question_session_id", uuid4().hex)
     if submitted:
         if not question.strip():
+            if st.session_state.get("question_outcome") is not None:
+                for key in (
+                    "question_outcome",
+                    "question_request_id",
+                    "question_submitted_text",
+                ):
+                    st.session_state.pop(key, None)
             st.info("Enter a question before submitting.")
         else:
-            from app.question_jobs import QuestionRequest, run_question_request
-
-            request_id = uuid4().hex
-            use_case_id = (
-                str(selected_case["id"])
-                if selected_case is not None
-                and question.strip() == selected_case.get("question")
-                else None
-            )
+            startup_progress = st.empty()
+            startup_progress.info("Preparing your question...", icon="spinner")
             try:
-                has_documents = store.has_documents()
-            except (OSError, sqlite3.Error):
-                has_documents = False
-            runtime_error_code = (
-                _ensure_ollama_runtime(config) if has_documents else None
-            )
-            request = QuestionRequest(
-                request_id=request_id,
-                question=question.strip(),
-                config=config,
-                evaluation_case_id=use_case_id,
-                evaluation_fields_confirmed=fields_confirmed
-                and use_case_id is not None,
-                runtime_error_code=runtime_error_code,
-            )
-            if _job_registry().submit(
-                session_id, request_id, run_question_request, request
-            ):
-                st.session_state["question_request_id"] = request_id
-                st.session_state["question_submitted_text"] = question.strip()
-                st.session_state["question_outcome"] = None
-            else:
-                st.info("A question is already processing. Wait for it to finish.")
+                from app.question_jobs import QuestionRequest, run_question_request
+
+                request_id = uuid4().hex
+                use_case_id = (
+                    str(selected_case["id"])
+                    if selected_case is not None
+                    and question.strip() == selected_case.get("question")
+                    else None
+                )
+                try:
+                    has_documents = store.has_documents()
+                except (OSError, sqlite3.Error):
+                    has_documents = False
+                runtime_error_code = (
+                    _ensure_ollama_runtime(config) if has_documents else None
+                )
+                request = QuestionRequest(
+                    request_id=request_id,
+                    question=question.strip(),
+                    config=config,
+                    evaluation_case_id=use_case_id,
+                    evaluation_fields_confirmed=fields_confirmed
+                    and use_case_id is not None,
+                    runtime_error_code=runtime_error_code,
+                )
+                if _job_registry().submit(
+                    session_id, request_id, run_question_request, request
+                ):
+                    st.session_state["question_request_id"] = request_id
+                    st.session_state["question_submitted_text"] = question.strip()
+                    st.session_state["question_outcome"] = None
+                else:
+                    st.info("A question is already processing. Wait for it to finish.")
+            finally:
+                startup_progress.empty()
 
     request_id = st.session_state.get("question_request_id")
     outcome = st.session_state.get("question_outcome")

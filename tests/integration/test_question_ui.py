@@ -80,6 +80,39 @@ def test_blank_question_never_starts_a_workflow(
     assert any("Enter a question" in item.value for item in app.info)
 
 
+@pytest.mark.parametrize("blank_question", ["", " \n\t "])
+def test_blank_submission_clears_previous_failure_and_trace_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, blank_question: str
+) -> None:
+    _configure(monkeypatch, tmp_path)
+    app = AppTest.from_file(str(_APP)).run()
+    app.segmented_control(key="app_view").set_value("Ask questions").run()
+    app.session_state["question_request_id"] = "previous-request"
+    app.session_state["question_submitted_text"] = "Previous question"
+    app.session_state["question_outcome"] = AnswerOutcome(
+        status="failed",
+        error_code="workflow_failed",
+        trace_warnings=("Previous request trace warning",),
+    )
+    app.text_area(key="question_input").set_value(blank_question).run()
+    assert app.error
+    assert any("previous-request" in item.value for item in app.caption)
+
+    app.button(key="submit_question").click().run()
+
+    assert not app.exception
+    assert any("Enter a question" in item.value for item in app.info)
+    assert not app.error
+    assert all("previous-request" not in item.value for item in app.caption)
+    assert all("Previous request trace warning" != item.value for item in app.warning)
+    assert not app.session_state.get("question_outcome")
+    assert not app.session_state.get("question_request_id")
+    assert not app.session_state.get("question_submitted_text")
+    app.run()
+    assert not app.exception
+    assert not app.error
+
+
 def test_input_edit_does_not_repeat_or_submit_question(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -91,6 +124,73 @@ def test_input_edit_does_not_repeat_or_submit_question(
     assert not app.exception
     assert not app.session_state.get("question_request_id")
     assert not app.button(key="submit_question").value
+
+
+@pytest.mark.parametrize("runtime_error", [None, "local_model_unavailable"])
+def test_submission_emits_progress_before_startup_and_clears_it_afterward(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    runtime_error: str | None,
+) -> None:
+    from streamlit.proto.ForwardMsg_pb2 import ForwardMsg
+    from streamlit.runtime.scriptrunner_utils.script_run_context import ScriptRunContext
+
+    from app.config import AppConfig
+
+    _configure(monkeypatch, tmp_path)
+    store = SQLiteKnowledgeStore(tmp_path / "knowledge" / "knowledge.sqlite3")
+    store.replace(
+        "facts.txt",
+        "test-embedding-v1",
+        [Chunk("0", "A test fact.", (1.0,) + (0.0,) * 15, None)],
+    )
+    alerts: list[str] = []
+    original_enqueue = ScriptRunContext.enqueue
+
+    def record_enqueue(context: ScriptRunContext, message: ForwardMsg) -> None:
+        original_enqueue(context, message)
+        if message.HasField("delta") and message.delta.new_element.HasField("alert"):
+            alerts.append(message.delta.new_element.alert.body)
+
+    def ensure_runtime(_config: AppConfig) -> str | None:
+        assert "Preparing your question..." in alerts
+        return runtime_error
+
+    class Registry:
+        def submit(self, *_args: object) -> bool:
+            assert "Preparing your question..." in alerts
+            return True
+
+        def poll(self, session_id: str, request_id: str) -> JobSnapshot:
+            if runtime_error is not None:
+                return JobSnapshot(
+                    session_id,
+                    request_id,
+                    "failed",
+                    AnswerOutcome(status="failed", error_code=runtime_error),
+                )
+            return JobSnapshot(session_id, request_id, "running", None)
+
+    registry = Registry()
+    monkeypatch.setattr(ScriptRunContext, "enqueue", record_enqueue)
+    monkeypatch.setattr("app.local_model.ensure_ollama_runtime", ensure_runtime)
+    monkeypatch.setattr("app.question_jobs.get_question_job_registry", lambda: registry)
+    app = AppTest.from_file(str(_APP)).run()
+    app.segmented_control(key="app_view").set_value("Ask questions").run()
+    app.text_area(key="question_input").set_value("A question").run()
+    app.button(key="submit_question").click().run()
+
+    assert not app.exception
+    assert all("Preparing your question..." not in item.value for item in app.info)
+    if runtime_error is not None:
+        assert any(
+            "local answer model is unavailable" in item.value for item in app.error
+        )
+        assert all("Processing your question..." not in item.value for item in app.info)
+    else:
+        assert (
+            sum("Processing your question..." in item.value for item in app.info) == 1
+        )
 
 
 def test_consecutive_questions_reuse_app_owned_runtime_and_registry(
@@ -175,9 +275,11 @@ def test_consecutive_questions_reuse_app_owned_runtime_and_registry(
     manager.close()
 
 
+@pytest.mark.parametrize("second_question", ["Second question", " \n\t "])
 def test_active_question_shows_progress_and_rejects_another_submission(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    second_question: str,
 ) -> None:
     _configure(monkeypatch, tmp_path)
 
@@ -235,17 +337,22 @@ def test_active_question_shows_progress_and_rejects_another_submission(
     assert first_request_id is not None
     assert app.session_state["question_request_id"] == first_request_id
 
-    app.text_area(key="question_input").set_value("Second question").run()
+    app.text_area(key="question_input").set_value(second_question).run()
     app.button(key="submit_question").click().run()
 
     assert not app.exception
-    assert len(registry.submission_attempts) == 2
+    assert len(registry.submission_attempts) == (2 if second_question.strip() else 1)
     assert len(registry.poll_requests) == 3
     assert all(
         request_id == first_request_id for _, request_id in registry.poll_requests
     )
     assert app.session_state["question_request_id"] == first_request_id
-    assert any("A question is already processing" in item.value for item in app.info)
+    prompt = (
+        "A question is already processing"
+        if second_question.strip()
+        else "Enter a question"
+    )
+    assert any(prompt in item.value for item in app.info)
 
     registry.complete = True
     app.run()
@@ -353,6 +460,12 @@ def test_state_changing_question_interactions_refresh_citations(
         app.segmented_control(key="app_view").set_value("Upload").run()
 
     assert not app.exception
+    if interaction == "submission":
+        assert app.session_state.get("question_outcome") is None
+        assert not app.session_state.get("question_request_id")
+        assert any("Enter a question" in item.value for item in app.info)
+        assert all("The lake is north." != item.value for item in app.text)
+        return
     outcome = app.session_state["question_outcome"]
     assert outcome.status == "abstained"
     assert outcome.supported_claims == []
@@ -360,8 +473,6 @@ def test_state_changing_question_interactions_refresh_citations(
     assert app.session_state["question_request_id"] == "request"
     if interaction == "question-edit":
         assert not app.button(key="submit_question").value
-    elif interaction == "submission":
-        assert any("Enter a question" in item.value for item in app.info)
 
 
 def test_supported_claims_render_readable_source_references(
@@ -404,6 +515,11 @@ def test_supported_claims_render_readable_source_references(
     assert not app.exception
     assert any(item.value == "The lake is north." for item in app.text)
     assert any(item.value == "Sources: facts.txt (chunk 0)" for item in app.text)
+    app.button(key="submit_question").click().run()
+    assert not app.exception
+    assert any("Enter a question" in item.value for item in app.info)
+    assert all(item.value != "The lake is north." for item in app.text)
+    assert all(item.value != "Sources: facts.txt (chunk 0)" for item in app.text)
 
 
 def test_failed_outcome_renders_safe_guidance_and_operation_id(

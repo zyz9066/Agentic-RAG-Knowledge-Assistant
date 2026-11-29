@@ -186,6 +186,59 @@ def test_request_timeout_has_a_controlled_error_code(
     assert error.value.code == "local_model_timeout"
 
 
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (400, "local_model_request_rejected"),
+        (422, "local_model_request_rejected"),
+        (404, "local_model_unavailable"),
+        (500, "local_model_service_error"),
+        (503, "local_model_service_error"),
+    ],
+)
+def test_http_failures_report_status_without_logging_response_content(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    code: str,
+) -> None:
+    class Response:
+        def __init__(self) -> None:
+            self.status = status
+
+        def read(self, _limit: int) -> bytes:
+            return b'{"error":"PRIVATE_RESPONSE_CONTENT"}'
+
+    class Connection:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            self.sock = self
+
+        def connect(self) -> None:
+            pass
+
+        def getpeername(self) -> tuple[str, int]:
+            return "127.0.0.1", 11434
+
+        def request(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def getresponse(self) -> Response:
+            return Response()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("app.local_model.http.client.HTTPConnection", Connection)
+    with pytest.raises(LocalModelError) as error:
+        LocalOllamaLLM(model="qwen2.5:7b")._request("POST", "/api/chat")
+
+    assert error.value.code == code
+    assert str(status) in str(error.value)
+    assert str(status) in caplog.text
+    assert "PRIVATE_RESPONSE_CONTENT" not in caplog.text
+    assert "PRIVATE_RESPONSE_CONTENT" not in str(error.value)
+
+
 def test_request_enforces_total_deadline_for_trickling_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
