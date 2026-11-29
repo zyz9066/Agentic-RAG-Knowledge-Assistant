@@ -22,7 +22,9 @@ dependencies = [
     { name = "fastembed" },
     { name = "langfuse" },
     { name = "pypdf" },
+    { name = "starlette" },
     { name = "streamlit" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -38,7 +40,9 @@ requires-dist = [
     { name = "fastembed", specifier = "==0.9.1" },
     { name = "langfuse", specifier = "==5.2.0" },
     { name = "pypdf", specifier = "==7.1.1" },
+    { name = "starlette", specifier = "==1.10.0" },
     { name = "streamlit", specifier = "==1.67.0" },
+    { name = "uvicorn", specifier = "==0.54.0" },
 ]
 
 [package.metadata.requires-dev]

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import Self
 
 import pytest
@@ -12,6 +14,7 @@ from app.local_model import (
     LocalModelError,
     LocalOllamaLLM,
     OllamaRuntime,
+    OllamaRuntimeManager,
     validate_ollama_endpoint,
 )
 
@@ -183,6 +186,59 @@ def test_request_timeout_has_a_controlled_error_code(
     assert error.value.code == "local_model_timeout"
 
 
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (400, "local_model_request_rejected"),
+        (422, "local_model_request_rejected"),
+        (404, "local_model_unavailable"),
+        (500, "local_model_service_error"),
+        (503, "local_model_service_error"),
+    ],
+)
+def test_http_failures_report_status_without_logging_response_content(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    code: str,
+) -> None:
+    class Response:
+        def __init__(self) -> None:
+            self.status = status
+
+        def read(self, _limit: int) -> bytes:
+            return b'{"error":"PRIVATE_RESPONSE_CONTENT"}'
+
+    class Connection:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            self.sock = self
+
+        def connect(self) -> None:
+            pass
+
+        def getpeername(self) -> tuple[str, int]:
+            return "127.0.0.1", 11434
+
+        def request(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def getresponse(self) -> Response:
+            return Response()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("app.local_model.http.client.HTTPConnection", Connection)
+    with pytest.raises(LocalModelError) as error:
+        LocalOllamaLLM(model="qwen2.5:7b")._request("POST", "/api/chat")
+
+    assert error.value.code == code
+    assert str(status) in str(error.value)
+    assert str(status) in caplog.text
+    assert "PRIVATE_RESPONSE_CONTENT" not in caplog.text
+    assert "PRIVATE_RESPONSE_CONTENT" not in str(error.value)
+
+
 def test_request_enforces_total_deadline_for_trickling_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -290,3 +346,100 @@ def test_owned_runtime_disables_cloud_and_environment_proxies(
 
     assert launch["command"] == ["ollama", "serve"]
     assert not runtime.is_running
+
+
+def test_owned_runtime_rejects_an_existing_listener(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeConnection:
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            pass
+
+        def getpeername(self) -> tuple[str, int]:
+            return "127.0.0.1", 11434
+
+    def unexpected_launch(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("Must not start or use an occupied port")
+
+    monkeypatch.setattr(
+        "app.local_model.socket.create_connection",
+        lambda *_args, **_kwargs: FakeConnection(),
+    )
+    monkeypatch.setattr("app.local_model.subprocess.Popen", unexpected_launch)
+
+    with pytest.raises(LocalModelError) as error:
+        OllamaRuntime("ollama", "http://127.0.0.1:11434").__enter__()
+    assert error.value.code == "local_model_config_invalid"
+
+
+def test_runtime_manager_serializes_concurrent_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    starts: list[FakeRuntime] = []
+    gate = threading.Barrier(2)
+
+    class FakeRuntime:
+        def __init__(self, _executable: str, _host: str) -> None:
+            self.is_running = False
+
+        def __enter__(self) -> Self:
+            starts.append(self)
+            time.sleep(0.05)
+            self.is_running = True
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            self.is_running = False
+
+    monkeypatch.setattr("app.local_model.OllamaRuntime", FakeRuntime)
+    manager = OllamaRuntimeManager()
+    config = load_config({})
+
+    def ensure() -> str | None:
+        gate.wait(timeout=5)
+        return manager.ensure(config)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: ensure(), range(2)))
+    assert results == [None, None]
+    assert len(starts) == 1
+    manager.close()
+    assert not starts[0].is_running
+
+
+def test_runtime_manager_retries_failures_and_replaces_stopped_or_changed_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    starts: list[FakeRuntime] = []
+
+    class FakeRuntime:
+        def __init__(self, _executable: str, _host: str) -> None:
+            self.is_running = False
+
+        def __enter__(self) -> Self:
+            starts.append(self)
+            if len(starts) == 1:
+                raise LocalModelError("occupied", "local_model_config_invalid")
+            self.is_running = True
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            self.is_running = False
+
+    monkeypatch.setattr("app.local_model.OllamaRuntime", FakeRuntime)
+    manager = OllamaRuntimeManager()
+    config = load_config({})
+
+    assert manager.ensure(config) == "local_model_config_invalid"
+    assert manager.ensure(config) is None
+    starts[-1].is_running = False
+    assert manager.ensure(config) is None
+    previous = starts[-1]
+    assert manager.ensure(replace(config, ollama_host="http://127.0.0.1:11435")) is None
+    assert not previous.is_running
+    assert len(starts) == 4
+    manager.close()
+    assert not starts[-1].is_running

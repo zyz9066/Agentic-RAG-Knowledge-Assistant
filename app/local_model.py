@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
 import http.client
 import ipaddress
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -27,6 +29,7 @@ MAX_INPUT_TOKENS = 8192
 MAX_OUTPUT_TOKENS = 1024
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 RUNTIME_START_SECONDS = 30
+_LOGGER = logging.getLogger(__name__)
 
 
 class LocalModelError(RuntimeError):
@@ -142,6 +145,50 @@ class OllamaRuntime:
         return subprocess.Popen(command, **common, start_new_session=True)
 
 
+class OllamaRuntimeManager:
+    """Share one app-owned runtime across Streamlit sessions and reruns."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._runtime: OllamaRuntime | None = None
+        self._key: tuple[str, str] | None = None
+
+    def ensure(self, config: AppConfig) -> str | None:
+        key = (config.ollama_executable, config.ollama_host)
+        with self._lock:
+            if self._runtime is not None:
+                if self._key == key and self._runtime.is_running:
+                    return None
+                self._close()
+            runtime = OllamaRuntime(*key)
+            try:
+                runtime.__enter__()
+            except LocalModelError as exc:
+                return exc.code
+            self._runtime = runtime
+            self._key = key
+            return None
+
+    def _close(self) -> None:
+        if self._runtime is not None:
+            self._runtime.__exit__(None, None, None)
+            self._runtime = None
+            self._key = None
+
+    def close(self) -> None:
+        with self._lock:
+            self._close()
+
+
+_runtime_manager = OllamaRuntimeManager()
+atexit.register(_runtime_manager.close)
+
+
+def ensure_ollama_runtime(config: AppConfig) -> str | None:
+    """Start or reuse the process-owned runtime, returning a safe error code."""
+    return _runtime_manager.ensure(config)
+
+
 def validate_ollama_endpoint(endpoint: str) -> tuple[str, int]:
     """Accept only a bare HTTP URL using the literal IPv4 loopback address."""
     try:
@@ -255,8 +302,25 @@ class LocalOllamaLLM(BaseLLM):
                 raise LocalModelError(
                     "The local model request timed out.", "local_model_timeout"
                 )
-            if response.status != 200 or len(raw) > MAX_RESPONSE_BYTES:
-                raise LocalModelError("The local model service returned an error.")
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise LocalModelError(
+                    "The local model response exceeded the size limit.",
+                    "local_model_response_too_large",
+                )
+            if response.status != 200:
+                _LOGGER.warning(
+                    "Ollama request failed with HTTP status %s.", response.status
+                )
+                code = (
+                    "local_model_request_rejected"
+                    if response.status in {400, 422}
+                    else "local_model_service_error"
+                    if response.status >= 500
+                    else "local_model_unavailable"
+                )
+                raise LocalModelError(
+                    f"The local model service returned HTTP {response.status}.", code
+                )
             result = json.loads(raw)
             if not isinstance(result, dict):
                 raise LocalModelError("The local model returned an invalid response.")
