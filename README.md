@@ -31,7 +31,9 @@ the listener binds successfully. Press Ctrl+C to stop; shutdown and process
 exit messages confirm when the server is no longer running.
 
 Settings are read from environment variables; the application does not
-automatically load a `.env` file. See [.env.example](.env.example) for supported
+automatically load a `.env` file for direct Python invocation. `run.ps1` loads
+the repository `.env` file before starting the app, while existing process
+environment variables take precedence. See [.env.example](.env.example) for supported
 names. The default database is `data/knowledge/knowledge.sqlite3`, and the local
 embedding model cache is separate at `data/model-cache`.
 
@@ -87,8 +89,10 @@ context. The answer model is not used to index documents.
 Configure `ANSWER_MODEL`, `OLLAMA_HOST`, and `OLLAMA_EXECUTABLE` through
 environment variables; see [.env.example](.env.example). `OLLAMA_HOST` must
 use literal `http://127.0.0.1` with an optional port. `OLLAMA_EXECUTABLE` may
-be an executable path if Ollama is not on `PATH`. The app does not load `.env`
-files automatically. Use non-sensitive material for manual model checks.
+be an executable path if Ollama is not on `PATH`. `run.ps1` loads repository
+`.env` values, with existing process environment variables taking precedence.
+Direct invocation with `python -m app.server` requires you to set variables
+first. Use non-sensitive material for manual model checks.
 
 Ollama HTTP failures report a status code in the terminal without logging
 prompts, response bodies, or credentials. Rejected requests (400/422) and server
@@ -163,6 +167,13 @@ can be revoked. A loopback Langfuse destination instead requires an explicit,
 process-lifetime confirmation and an application-verified direct loopback
 connection. Confirmation is required again after application restart and can
 be invalidated when routing changes. Local confirmation does not establish that
+the service is forwarded or that an external destination is authorized.
+Renewed question-metadata approval is separate from legacy destination
+permission: legacy grants remain limited and cannot enable the expanded
+question trace fields until the current v2 disclosure is affirmed. Evaluation
+question and source identifiers require a separate per-submission confirmation.
+The application never performs destination inspection or reports successful
+delivery without authorized evaluator-side evidence.
 the receiving service will not forward data; the user is responsible for that
 service's configuration. Trace payloads exclude document text, questions,
 filenames, paths, vectors, credentials, and raw exceptions.

@@ -2,10 +2,11 @@
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePath
+from typing import Literal
 
 from app.embeddings import EmbeddingProvider
 from app.ingestion import UploadEntry, chunk_pages, extract_pages
@@ -23,6 +24,64 @@ class EvaluationCase:
     expected_answer_points: list[dict[str, str]]
     expected_sources: tuple[str, ...]
     no_support: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SuccessfulRunEvidence:
+    classification: Literal["confirmed", "failed", "unverified"]
+    revision: str
+    working_tree: str
+    case_id: str
+    request_id: str
+    trace_id: str | None
+    trace_url: str | None
+    destination: str | None
+    execution_time: Mapping[str, str] | None
+    inspection_time: str | None
+    answer_status: str
+    citations: tuple[Mapping[str, str], ...]
+    observation_coverage: Mapping[str, object]
+    retained_evidence: str | None
+    scope_and_limitations: str
+    blockers: tuple[str, ...]
+    approvals: Mapping[str, bool | None]
+    persistence_status: Literal["confirmed", "unconfirmed"]
+    coverage_status: Literal["complete", "incomplete", "unverified"]
+
+
+def validate_successful_run_evidence(
+    evidence: SuccessfulRunEvidence,
+) -> Literal["confirmed", "failed", "unverified"]:
+    definitive_failure = (
+        evidence.answer_status in {"failed", "abstained", "no_knowledge"}
+        or evidence.coverage_status == "incomplete"
+    )
+    if evidence.persistence_status == "confirmed" and definitive_failure:
+        return "failed"
+    required_approvals = (
+        "model_run",
+        "destination_export",
+        "metadata_scope",
+        "evaluation_fields",
+        "inspection",
+        "retention",
+    )
+    approvals_complete = all(
+        evidence.approvals.get(key) is True for key in required_approvals
+    )
+    confirmed = (
+        approvals_complete
+        and evidence.answer_status == "complete"
+        and evidence.persistence_status == "confirmed"
+        and evidence.coverage_status == "complete"
+        and bool(evidence.trace_id or evidence.trace_url)
+        and evidence.retained_evidence is not None
+    )
+    if confirmed:
+        return "confirmed"
+    if definitive_failure:
+        return "failed"
+    return "unverified"
 
 
 def load_evaluation_cases(path: Path) -> list[EvaluationCase]:

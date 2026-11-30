@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -135,7 +136,21 @@ def _render_trace_controls(
                     "The local destination could not be verified; trace export remains disabled."
                 )
         if state == "local_confirmed":
-            st.success("Local trace export is confirmed for this process.")
+            if not permissions.expanded_approved:
+                renewed = st.checkbox(
+                    "I renew approval for the disclosed question trace metadata "
+                    "(v2) for this process.",
+                    key="local_trace_expanded_consent",
+                    disabled=not has_credentials,
+                )
+                if st.button(
+                    "Renew local question trace approval",
+                    key="renew_local_question_trace",
+                    disabled=not renewed or not has_credentials,
+                ) and permissions.confirm_local_expanded(attested=True):
+                    st.success("Expanded local question trace approval confirmed.")
+            else:
+                st.success("Local trace export is confirmed for this process.")
         if st.button(
             "Report a routing change and revoke local confirmation",
             key="revoke_local_trace",
@@ -159,7 +174,26 @@ def _render_trace_controls(
             permissions.grant_external()
             st.success("External trace export enabled for this destination.")
     else:
-        st.success("External trace export is enabled for this destination.")
+        if not permissions.expanded_approved:
+            st.warning(
+                "Renewed approval is required before expanded question metadata "
+                "is exported."
+            )
+            renewed = st.checkbox(
+                "I renew approval for the disclosed question trace metadata "
+                "(v2) for this destination.",
+                key="external_trace_expanded_consent",
+                disabled=not has_credentials,
+            )
+            if st.button(
+                "Renew external question trace approval",
+                key="renew_external_question_trace",
+                disabled=not renewed or not has_credentials,
+            ):
+                permissions.grant_external_expanded()
+                st.success("Expanded question trace approval renewed.")
+        else:
+            st.success("External trace export is enabled for this destination.")
         if st.button(
             "Revoke external trace export",
             key="revoke_external_trace",
@@ -207,6 +241,29 @@ def _render_question_outcome(outcome, request_id: str) -> None:
         st.warning(warning)
 
 
+def _dispose_current_result(session_id: str) -> None:
+    request_id = st.session_state.get("question_request_id")
+    if not request_id:
+        return
+    registry = _job_registry()
+    dispose = getattr(registry, "dispose", None)
+    if callable(dispose):
+        dispose(str(session_id), str(request_id))
+    st.session_state.pop("question_outcome", None)
+    st.session_state.pop("question_request_id", None)
+    st.session_state.pop("question_submitted_text", None)
+
+
+def _dispose_current_trace(session_id: str) -> None:
+    request_id = st.session_state.get("question_request_id")
+    if not request_id:
+        return
+    registry = _job_registry()
+    dispose = getattr(registry, "dispose", None)
+    if callable(dispose):
+        dispose(str(session_id), str(request_id))
+
+
 def _refresh_displayed_answer(store: SQLiteKnowledgeStore) -> None:
     outcome = st.session_state.get("question_outcome")
     if outcome is None:
@@ -241,7 +298,6 @@ def _poll_question_job(
     if snapshot is None:
         outcome = AnswerOutcome(status="failed", error_code="workflow_failed")
     elif snapshot.state == "running":
-        st.info("Processing your question...", icon="spinner")
         return
     else:
         outcome = snapshot.outcome or AnswerOutcome(
@@ -265,6 +321,10 @@ def _render_question_view(config: AppConfig, store: SQLiteKnowledgeStore) -> Non
         max_chars=8000,
         help="Ask about information in the indexed documents.",
     )
+    submitted_text = st.session_state.get("question_submitted_text")
+    if submitted_text is not None and question.strip() != str(submitted_text).strip():
+        session_id = st.session_state.setdefault("question_session_id", uuid4().hex)
+        _dispose_current_trace(str(session_id))
     cases = _load_ui_cases()
     if not cases:
         st.warning("The optional evaluation cases are unavailable.")
@@ -297,6 +357,12 @@ def _render_question_view(config: AppConfig, store: SQLiteKnowledgeStore) -> Non
     session_id = st.session_state.setdefault("question_session_id", uuid4().hex)
     if submitted:
         if not question.strip():
+            old_request_id = st.session_state.get("question_request_id")
+            if old_request_id:
+                registry = _job_registry()
+                dispose = getattr(registry, "dispose", None)
+                if callable(dispose):
+                    dispose(session_id, str(old_request_id))
             if st.session_state.get("question_outcome") is not None:
                 for key in (
                     "question_outcome",
@@ -306,48 +372,60 @@ def _render_question_view(config: AppConfig, store: SQLiteKnowledgeStore) -> Non
                     st.session_state.pop(key, None)
             st.info("Enter a question before submitting.")
         else:
-            startup_progress = st.empty()
-            startup_progress.info("Preparing your question...", icon="spinner")
-            try:
-                from app.question_jobs import QuestionRequest, run_question_request
+            st.session_state["question_phase_started"] = time.monotonic()
+            from app.question_jobs import QuestionRequest, run_question_request
 
-                request_id = uuid4().hex
-                use_case_id = (
-                    str(selected_case["id"])
-                    if selected_case is not None
-                    and question.strip() == selected_case.get("question")
-                    else None
-                )
-                try:
-                    has_documents = store.has_documents()
-                except (OSError, sqlite3.Error):
-                    has_documents = False
-                runtime_error_code = (
-                    _ensure_ollama_runtime(config) if has_documents else None
-                )
-                request = QuestionRequest(
-                    request_id=request_id,
-                    question=question.strip(),
-                    config=config,
-                    evaluation_case_id=use_case_id,
-                    evaluation_fields_confirmed=fields_confirmed
-                    and use_case_id is not None,
-                    runtime_error_code=runtime_error_code,
-                )
-                if _job_registry().submit(
-                    session_id, request_id, run_question_request, request
-                ):
-                    st.session_state["question_request_id"] = request_id
-                    st.session_state["question_submitted_text"] = question.strip()
-                    st.session_state["question_outcome"] = None
-                else:
-                    st.info("A question is already processing. Wait for it to finish.")
-            finally:
-                startup_progress.empty()
+            request_id = uuid4().hex
+            use_case_id = (
+                str(selected_case["id"])
+                if selected_case is not None
+                and question.strip() == selected_case.get("question")
+                else None
+            )
+            try:
+                has_documents = store.has_documents()
+            except (OSError, sqlite3.Error):
+                has_documents = False
+            runtime_error_code = (
+                _ensure_ollama_runtime(config) if has_documents else None
+            )
+            request = QuestionRequest(
+                request_id=request_id,
+                question=question.strip(),
+                config=config,
+                evaluation_case_id=use_case_id,
+                evaluation_fields_confirmed=fields_confirmed
+                and use_case_id is not None,
+                runtime_error_code=runtime_error_code,
+            )
+            old_request_id = st.session_state.get("question_request_id")
+            if old_request_id:
+                registry = _job_registry()
+                dispose = getattr(registry, "dispose", None)
+                if callable(dispose):
+                    dispose(session_id, str(old_request_id))
+            registry = _job_registry()
+            if registry.submit(session_id, request_id, run_question_request, request):
+                note_activity = getattr(registry, "note_explicit_activity", None)
+                if callable(note_activity):
+                    note_activity(session_id, request_id)
+                st.session_state["question_request_id"] = request_id
+                st.session_state["question_submitted_text"] = question.strip()
+                st.session_state["question_outcome"] = None
+            else:
+                st.info("A question is already processing. Wait for it to finish.")
 
     request_id = st.session_state.get("question_request_id")
     outcome = st.session_state.get("question_outcome")
     if request_id and outcome is None:
+        started = st.session_state.get("question_phase_started")
+        elapsed = time.monotonic() - started if isinstance(started, float) else 0
+        st.info(
+            "Preparing your question..."
+            if elapsed < 3
+            else "Processing your question...",
+            icon="spinner",
+        )
         _poll_question_job(session_id, request_id, store)
         return
 

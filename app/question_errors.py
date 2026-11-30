@@ -6,8 +6,9 @@ _GUIDANCE = {
         "Ollama and model setup steps, then retry."
     ),
     "local_model_config_invalid": (
-        "The local model configuration is invalid. Check the loopback-only "
-        "Ollama settings and retry."
+        "The local model configuration is invalid. Ollama on "
+        "127.0.0.1:11434 may already be running or occupied; stop the existing "
+        "Ollama service, keep OLLAMA_HOST on literal loopback, and retry."
     ),
     "local_model_request_rejected": (
         "Ollama rejected the answer request. Check that the installed Ollama "

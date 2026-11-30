@@ -221,6 +221,7 @@ class LocalOllamaLLM(BaseLLM):
     model: str
     base_url: str | None = "http://127.0.0.1:11434"
     _last_usage: dict[str, int] = PrivateAttr(default_factory=dict)
+    _call_usage_history: list[dict[str, int]] = PrivateAttr(default_factory=list)
 
     def __init__(
         self,
@@ -240,6 +241,13 @@ class LocalOllamaLLM(BaseLLM):
     @property
     def last_usage(self) -> dict[str, int]:
         return self._last_usage.copy()
+
+    @property
+    def call_usage_history(self) -> tuple[dict[str, int], ...]:
+        return tuple(item.copy() for item in self._call_usage_history)
+
+    def reset_call_usage_history(self) -> None:
+        self._call_usage_history = []
 
     @property
     def _address(self) -> tuple[str, int]:
@@ -440,6 +448,36 @@ class LocalOllamaLLM(BaseLLM):
             content = message.get("content") if isinstance(message, dict) else None
             if not isinstance(content, str):
                 raise LocalModelError("The local model returned an invalid response.")
+            prompt_tokens = response.get("prompt_eval_count")
+            output_tokens = response.get("eval_count")
+            usage: dict[str, int] = {}
+            if (
+                isinstance(prompt_tokens, int)
+                and not isinstance(prompt_tokens, bool)
+                and prompt_tokens >= 0
+            ):
+                usage["prompt_tokens"] = prompt_tokens
+            if (
+                isinstance(output_tokens, int)
+                and not isinstance(output_tokens, bool)
+                and output_tokens >= 0
+            ):
+                usage["completion_tokens"] = output_tokens
+            if "prompt_tokens" in usage and "completion_tokens" in usage:
+                usage["total_tokens"] = (
+                    usage["prompt_tokens"] + usage["completion_tokens"]
+                )
+            self._last_usage = {
+                (
+                    "input_tokens"
+                    if key == "prompt_tokens"
+                    else "output_tokens"
+                    if key == "completion_tokens"
+                    else "total_tokens"
+                ): value
+                for key, value in usage.items()
+            }
+            self._call_usage_history.append(self._last_usage.copy())
             if response_model is not None:
                 try:
                     structured = response_model.model_validate_json(content)
@@ -450,32 +488,6 @@ class LocalOllamaLLM(BaseLLM):
                     ) from exc
             else:
                 structured = content
-            prompt_tokens = response.get("prompt_eval_count", 0)
-            output_tokens = response.get("eval_count", 0)
-            prompt_tokens = (
-                prompt_tokens
-                if isinstance(prompt_tokens, int)
-                and not isinstance(prompt_tokens, bool)
-                and prompt_tokens >= 0
-                else 0
-            )
-            output_tokens = (
-                output_tokens
-                if isinstance(output_tokens, int)
-                and not isinstance(output_tokens, bool)
-                and output_tokens >= 0
-                else 0
-            )
-            usage = {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": output_tokens,
-                "total_tokens": prompt_tokens + output_tokens,
-            }
-            self._last_usage = {
-                "input_tokens": prompt_tokens,
-                "output_tokens": output_tokens,
-                "total_tokens": prompt_tokens + output_tokens,
-            }
             self._track_token_usage_internal(usage)
             from crewai.events.types.llm_events import LLMCallType
 

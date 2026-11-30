@@ -109,6 +109,20 @@ def test_route_invalidation_revokes_other_process_confirmations(
     server.close()
 
 
+def test_external_expanded_disclosure_requires_renewal(tmp_path: Path) -> None:
+    manager = TracePermissionManager(
+        tmp_path / "permissions.sqlite3", "https://trace.example"
+    )
+    manager.grant_external()
+    assert not manager.expanded_approved
+    manager.grant_external_expanded()
+    assert manager.expanded_approved
+    restarted = TracePermissionManager(
+        tmp_path / "permissions.sqlite3", "https://trace.example"
+    )
+    assert restarted.expanded_approved
+
+
 def test_loopback_guard_accepts_only_registered_low_port() -> None:
     allowed_endpoints = {("127.0.0.1", 42743)}
     assert _loopback_allowed(("127.0.0.1", 42743), allowed_endpoints)

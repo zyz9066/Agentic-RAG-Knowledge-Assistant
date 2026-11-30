@@ -1,6 +1,7 @@
 """Local Streamlit launcher with explicit WebSocket disconnect handling."""
 
 import asyncio
+import atexit
 import sys
 from pathlib import Path
 
@@ -45,6 +46,26 @@ class WebSocketLifecycleMiddleware:
         await self.app(scope, receive_message, send_message)
 
 
+class RegistryMaintenanceMiddleware:
+    """Start and close the process-owned question registry maintenance path."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "lifespan":
+            await self.app(scope, receive, send)
+            return
+        from app.question_jobs import get_question_job_registry
+
+        registry = get_question_job_registry()
+        registry.start_maintenance()
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            registry.close_maintenance()
+
+
 def create_event_loop() -> asyncio.AbstractEventLoop:
     if sys.platform == "win32":
         return asyncio.SelectorEventLoop()
@@ -56,10 +77,18 @@ def main() -> None:
     import uvicorn
     from streamlit import config
 
+    from app.question_jobs import get_question_job_registry
+
+    registry = get_question_job_registry()
+    atexit.register(registry.close_maintenance)
+
     config.set_option("server.address", "127.0.0.1")
     application = st.App(
         Path(__file__).with_name("ui.py"),
-        middleware=[Middleware(WebSocketLifecycleMiddleware)],
+        middleware=[
+            Middleware(RegistryMaintenanceMiddleware),
+            Middleware(WebSocketLifecycleMiddleware),
+        ],
     )
     ping_interval = config.get_option("server.websocketPingInterval")
     if ping_interval is None:
