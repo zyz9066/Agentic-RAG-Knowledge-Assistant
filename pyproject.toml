@@ -1,0 +1,38 @@
+[project]
+name = "agentic-rag-knowledge-assistant"
+version = "0.1.0"
+description = "Local knowledge upload and evidence retrieval"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "crewai==1.15.45",
+    "fastembed==0.9.1",
+    "langfuse==5.2.0",
+    "opentelemetry-exporter-otlp-proto-http==1.45.2",
+    "opentelemetry-sdk==1.45.2",
+    "pypdf==7.1.1",
+    "streamlit==1.67.0",
+    "starlette==1.10.0",
+    "uvicorn==0.54.0",
+]
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.0",
+    "pytest>=8.0",
+    "ruff>=0.11",
+]
+
+[tool.uv]
+package = false
+
+[tool.pyright]
+pythonVersion = "3.11"
+include = ["app", "tests", "scripts"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "allow_loopback: allow loopback sockets for explicit local transport tests",
+    "credentialed: requires an explicitly enabled local model or live service",
+]
