@@ -74,6 +74,7 @@ def test_live_langfuse_exports_only_allowlisted_synthetic_fields(
     if is_loopback:
         pytest.skip("local destinations require process-lifetime confirmation")
     permissions.grant_external()
+    permissions.grant_external_expanded()
     sink = LangfuseTraceSink(
         permissions,
         TraceDiagnosticChannel(),
@@ -122,6 +123,7 @@ def test_live_langfuse_exports_only_confirmed_eligible_evaluation_fields(
     if is_loopback:
         pytest.skip("local destinations require process-lifetime confirmation")
     permissions.grant_external()
+    permissions.grant_external_expanded()
 
     source_dir = _CASE_FILE.parent / "sources"
     provider = _TextEmbeddings()

@@ -8,7 +8,7 @@ import socket
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -16,7 +16,22 @@ from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 import httpx
-from langfuse import Langfuse
+from langfuse import Langfuse  # noqa: F401 - retained for test/compat import boundary
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+)
+from opentelemetry.proto.common.v1.common_pb2 import (
+    AnyValue,
+    InstrumentationScope,
+    KeyValue,
+)
+from opentelemetry.proto.resource.v1.resource_pb2 import Resource
+from opentelemetry.proto.trace.v1.trace_pb2 import (
+    ResourceSpans,
+    ScopeSpans,
+    Span,
+    Status,
+)
 
 OperationName = Literal["indexing", "retrieval", "question"]
 OperationStatus = Literal["success", "failed", "rejected"]
@@ -45,6 +60,7 @@ _STEPS = {
         "verification",
         "freshness-check",
         "outcome",
+        "model-call",
     },
 }
 _MODEL_ID = re.compile(
@@ -69,6 +85,13 @@ class TraceStep:
     duration_ms: int
     model_id: str | None = None
     usage_details: Mapping[str, int] = field(default_factory=dict)
+    observation_id: str | None = None
+    observation_type: str | None = None
+    agent_role: str | None = None
+    task_role: str | None = None
+    failure_category: str | None = None
+    timing: Mapping[str, int | str | None] = field(default_factory=dict)
+    generation: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +104,13 @@ class TraceRecord:
     steps: tuple[TraceStep, ...]
     evaluation_payload: EvaluationTracePayload | None = None
     export_status: TraceExportStatus = "unconfirmed"
+    trace_id: str | None = None
+    root_observation_id: str | None = None
+    outcome: str | None = None
+    failure_category: str | None = None
+    timing: Mapping[str, int | str | None] = field(default_factory=dict)
+    sources: tuple[Mapping[str, Any], ...] = ()
+    detail_state: str = "complete"
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +119,82 @@ class EvaluationTracePayload:
     question: str
     source_ids: tuple[tuple[str, str], ...]
     fields_confirmed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Timing:
+    start_utc_ns: int | None = None
+    end_utc_ns: int | None = None
+    start_monotonic_ns: int | None = None
+    end_monotonic_ns: int | None = None
+    elapsed_ns: int | None = None
+    duration_ms: int | None = None
+    clock_resolution: str | None = None
+    basis: str | None = None
+    end_basis: str | None = None
+    limitations: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class UsageValue:
+    count: int | None = None
+    origin: Literal["provider", "estimate", "unavailable"] = "unavailable"
+    method: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class UsageDetails:
+    input_tokens: UsageValue | None = None
+    output_tokens: UsageValue | None = None
+    total_tokens: UsageValue | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationMetadata:
+    model_id: str | None = None
+    call_ordinal: int | None = None
+    purpose: str | None = None
+    message_count: int | None = None
+    input_size: int | None = None
+    output_size: int | None = None
+    size_unit: str | None = None
+    structured_output_requested: bool | None = None
+    structured_output_status: str | None = None
+    claim_count: int | None = None
+    usage: UsageDetails | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SourceReference:
+    source_ref: str
+    rank: int
+    similarity_score: float | None = None
+    cited_claim_ordinals: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SourceMapping:
+    source_ref: str
+    retrieval_stamp: Mapping[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationSourceIdentity:
+    source_ref: str
+    filename: str
+    chunk_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class DisclosureAuthorization:
+    destination: str
+    disclosure_version: str
+    route_epoch: int
+    process_token: object | None = None
+    local_confirmation: bool = False
+    request_id: str | None = None
+    evaluation_fields_version: str | None = None
+    fields_confirmed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +235,7 @@ class RecordingTraceSink:
 
     def export(self, record: TraceRecord) -> TraceExportStatus:
         self.records.append(record)
-        return "confirmed"
+        return "unconfirmed"
 
 
 def _safe_model_id(value: str | None) -> str | None:
@@ -163,8 +269,14 @@ def _sanitize_record(record: TraceRecord) -> TraceRecord:
     for step in record.steps:
         if (
             step.operation_id != record.operation_id
-            or step.parent_id != record.operation_id
-            or step.name not in _STEPS[record.name]
+            or re.fullmatch(r"[a-f0-9]{32}", step.parent_id) is None
+            and re.fullmatch(r"[a-f0-9]{16}", step.parent_id) is None
+            or (
+                step.name not in _STEPS[record.name]
+                and not (
+                    record.name == "question" and step.name.startswith("model-call-")
+                )
+            )
             or step.status not in {"success", "failed", "rejected"}
             or not isinstance(step.duration_ms, int)
             or step.duration_ms < 0
@@ -173,12 +285,19 @@ def _sanitize_record(record: TraceRecord) -> TraceRecord:
         steps.append(
             TraceStep(
                 operation_id=record.operation_id,
-                parent_id=record.operation_id,
+                parent_id=step.parent_id,
                 name=step.name,
                 status=step.status,
                 duration_ms=step.duration_ms,
                 model_id=_safe_model_id(step.model_id),
                 usage_details=_safe_usage(step.usage_details),
+                observation_id=step.observation_id,
+                observation_type=step.observation_type,
+                agent_role=step.agent_role,
+                task_role=step.task_role,
+                failure_category=step.failure_category,
+                timing=dict(step.timing),
+                generation=dict(step.generation),
             )
         )
     payload = record.evaluation_payload
@@ -209,6 +328,12 @@ def _sanitize_record(record: TraceRecord) -> TraceRecord:
         steps=tuple(steps),
         evaluation_payload=payload,
         export_status=record.export_status,
+        trace_id=record.operation_id,
+        root_observation_id="1" * 16,
+        outcome=record.outcome or record.status,
+        sources=tuple(record.sources),
+        detail_state=record.detail_state,
+        timing=dict(record.timing),
     )
 
 
@@ -220,6 +345,15 @@ class TraceOperation:
         self.steps: list[TraceStep] = []
         self.model_id: str | None = None
         self.evaluation_payload: EvaluationTracePayload | None = None
+        self.sources: tuple[Mapping[str, Any], ...] = ()
+        self.outcome: str | None = None
+        self._task_observation_ids: dict[str, str] = {}
+        self._observation_counter = 2
+
+    def _new_observation_id(self) -> str:
+        observation_id = f"{self._observation_counter:016x}"
+        self._observation_counter += 1
+        return observation_id
 
     def set_model(self, model_id: str | None) -> None:
         self.model_id = _safe_model_id(model_id)
@@ -227,8 +361,72 @@ class TraceOperation:
     def set_status(self, status: OperationStatus) -> None:
         self.status = status
 
+    def set_outcome(self, outcome: str) -> None:
+        if outcome not in {
+            "complete",
+            "partial",
+            "abstained",
+            "no_knowledge",
+            "failed",
+        }:
+            raise ValueError("Invalid answer outcome.")
+        self.outcome = outcome
+
     def set_evaluation_payload(self, payload: EvaluationTracePayload | None) -> None:
         self.evaluation_payload = payload
+
+    def set_sources(
+        self,
+        sources: Sequence[Mapping[str, Any]],
+    ) -> None:
+        sanitized: list[Mapping[str, Any]] = []
+        for rank, source in enumerate(sources, start=1):
+            source_ref = str(
+                source.get("source_ref") or f"{self.operation_id}{rank:02x}"
+            )
+            if re.fullmatch(r"[A-Za-z0-9_-]{8,64}", source_ref) is None:
+                continue
+            similarity_score = source.get("similarity_score")
+            if (
+                isinstance(similarity_score, float)
+                and similarity_score >= 0
+                and similarity_score <= 1
+            ):
+                safe_score: float | None = similarity_score
+            else:
+                safe_score = None
+            sanitized.append(
+                {
+                    "source_ref": source_ref,
+                    "rank": rank,
+                    "similarity_score": safe_score,
+                    "cited_claim_ordinals": tuple(
+                        ordinal
+                        for ordinal in source.get("cited_claim_ordinals", ())
+                        if isinstance(ordinal, int)
+                        and not isinstance(ordinal, bool)
+                        and ordinal >= 1
+                    ),
+                }
+            )
+        self.sources = tuple(sanitized)
+
+    @contextmanager
+    def generation(
+        self,
+        *,
+        parent_id: str,
+        model_id: str | None = None,
+        call_ordinal: int = 1,
+        purpose: str | None = None,
+    ) -> Iterator[None]:
+        name = f"model-call-{call_ordinal}"
+        with self.step(
+            name,
+            model_id=model_id,
+            parent_id=parent_id,
+        ):
+            yield
 
     @contextmanager
     def step(
@@ -237,11 +435,34 @@ class TraceOperation:
         *,
         model_id: str | None = None,
         usage_details: Mapping[str, int] | None = None,
+        parent_id: str | None = None,
     ) -> Iterator[None]:
-        if name not in _STEPS[self.name]:
+        if name not in _STEPS[self.name] and not (
+            self.name == "question" and name.startswith("model-call-")
+        ):
             raise ValueError("Unknown trace step.")
         started = time.monotonic_ns()
+        started_utc_ns = time.time_ns()
         status: StepStatus = "success"
+        if name in {
+            "drafting",
+            "verification",
+            "retrieval",
+            "freshness-check",
+            "outcome",
+        }:
+            observation_id = self._task_observation_ids.get(name)
+            if observation_id is None:
+                observation_id = self._new_observation_id()
+                self._task_observation_ids[name] = observation_id
+        elif name.startswith("model-call-"):
+            task_name = "drafting" if name.endswith("1") else "verification"
+            observation_id = self._new_observation_id()
+            parent_id = self._task_observation_ids.get(
+                task_name, parent_id or self.operation_id
+            )
+        else:
+            observation_id = self._new_observation_id()
         try:
             yield
         except Exception:
@@ -249,15 +470,38 @@ class TraceOperation:
             self.status = "failed"
             raise
         finally:
+            ended_monotonic_ns = time.monotonic_ns()
+            duration = max(0, (ended_monotonic_ns - started) // 1_000_000)
+            timing = {
+                "start_utc_ns": started_utc_ns,
+                "end_utc_ns": time.time_ns(),
+                "start_monotonic_ns": started,
+                "end_monotonic_ns": ended_monotonic_ns,
+                "elapsed_ns": ended_monotonic_ns - started,
+                "duration_ms": duration,
+                "clock_resolution": "monotonic_ns",
+                "basis": "measured",
+                "end_basis": "measured",
+            }
             self.steps.append(
                 TraceStep(
                     operation_id=self.operation_id,
-                    parent_id=self.operation_id,
+                    parent_id=parent_id or self.operation_id,
                     name=name,
                     status=status,
-                    duration_ms=max(0, (time.monotonic_ns() - started) // 1_000_000),
+                    duration_ms=duration,
                     model_id=_safe_model_id(model_id),
                     usage_details=_safe_usage(usage_details or {}),
+                    timing=timing,
+                    observation_id=observation_id,
+                    agent_role=(
+                        "evidence-grounded-drafter"
+                        if name == "drafting"
+                        else "direct-evidence-verifier"
+                        if name == "verification"
+                        else None
+                    ),
+                    task_role=name if name in {"drafting", "verification"} else None,
                 )
             )
 
@@ -295,6 +539,7 @@ class WorkflowTracer:
         operation = TraceOperation(operation_id, name)
         operation.set_model(model_id)
         started = time.monotonic_ns()
+        started_utc_ns = time.time_ns()
         try:
             yield operation
         except Exception:
@@ -313,6 +558,23 @@ class WorkflowTracer:
                     model_id=operation.model_id,
                     steps=tuple(operation.steps),
                     evaluation_payload=operation.evaluation_payload,
+                    trace_id=operation_id,
+                    root_observation_id="1" * 16,
+                    outcome=operation.outcome or operation.status,
+                    sources=operation.sources,
+                    timing={
+                        "start_utc_ns": started_utc_ns,
+                        "end_utc_ns": time.time_ns(),
+                        "start_monotonic_ns": started,
+                        "end_monotonic_ns": time.monotonic_ns(),
+                        "elapsed_ns": time.monotonic_ns() - started,
+                        "duration_ms": max(
+                            0, (time.monotonic_ns() - started) // 1_000_000
+                        ),
+                        "clock_resolution": "ns",
+                        "basis": "measured",
+                        "end_basis": "measured",
+                    },
                 )
                 export_status: TraceExportStatus = "unavailable"
                 if self._sink is not None:
@@ -366,16 +628,17 @@ class TracePermissionManager:
         self._local_confirmation: tuple[object, int] | None = None
         database.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection, connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS trace_permissions (
-                    destination TEXT PRIMARY KEY
-                );
-                CREATE TABLE IF NOT EXISTS trace_route_epochs (
-                    destination TEXT PRIMARY KEY,
-                    epoch INTEGER NOT NULL
-                );
-                """
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS trace_permissions "
+                "(destination TEXT PRIMARY KEY)"
+            )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS trace_route_epochs "
+                "(destination TEXT PRIMARY KEY, epoch INTEGER NOT NULL)"
+            )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS trace_disclosure_approvals "
+                "(destination TEXT PRIMARY KEY, disclosure_version TEXT NOT NULL)"
             )
 
     def _connect(self) -> sqlite3.Connection:
@@ -455,11 +718,64 @@ class TracePermissionManager:
             )
             connection.commit()
 
+    def grant_external_expanded(self) -> None:
+        """Renew expanded question metadata for this exact external destination."""
+        if self._local_ip is not None:
+            raise ValueError(
+                "Loopback destinations use process-lifetime local confirmation."
+            )
+        with closing(self._connect()) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "INSERT OR IGNORE INTO trace_permissions VALUES (?)",
+                (self.destination,),
+            )
+            connection.execute(
+                """
+                INSERT INTO trace_disclosure_approvals VALUES (?, ?)
+                ON CONFLICT(destination) DO UPDATE SET
+                    disclosure_version = excluded.disclosure_version
+                """,
+                (self.destination, "question-metadata-v2"),
+            )
+            connection.commit()
+
+    def confirm_local_expanded(self, *, attested: bool) -> bool:
+        """Renew expanded local metadata approval within this process only."""
+        if not self.confirm_local(attested=attested):
+            return False
+        if self._local_confirmation is None:
+            return False
+        self._local_expanded_confirmation = (
+            self._process_id,
+            self._local_confirmation[1],
+        )
+        return True
+
+    @property
+    def expanded_approved(self) -> bool:
+        if self._local_ip is not None:
+            return (
+                getattr(self, "_local_expanded_confirmation", None) is not None
+                and self._local_is_confirmed()
+            )
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT disclosure_version FROM trace_disclosure_approvals "
+                "WHERE destination = ?",
+                (self.destination,),
+            ).fetchone()
+        return bool(row and row[0] == "question-metadata-v2")
+
     def revoke(self) -> None:
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 "DELETE FROM trace_permissions WHERE destination = ?",
+                (self.destination,),
+            )
+            connection.execute(
+                "DELETE FROM trace_disclosure_approvals WHERE destination = ?",
                 (self.destination,),
             )
             connection.execute(
@@ -471,6 +787,8 @@ class TracePermissionManager:
             )
             connection.commit()
         self._local_confirmation = None
+        if hasattr(self, "_local_expanded_confirmation"):
+            delattr(self, "_local_expanded_confirmation")
 
     def invalidate_route(self) -> None:
         """Invalidate local confirmations across processes sharing this database."""
@@ -485,6 +803,8 @@ class TracePermissionManager:
             )
             connection.commit()
         self._local_confirmation = None
+        if hasattr(self, "_local_expanded_confirmation"):
+            delattr(self, "_local_expanded_confirmation")
 
     def create_httpx_client(self) -> httpx.Client:
         return httpx.Client(timeout=5, trust_env=False, follow_redirects=False)
@@ -565,6 +885,9 @@ class LangfuseTraceSink:
             return "unavailable"
         try:
             sanitized = _sanitize_record(record)
+            if sanitized.name == "question" and not self._permissions.expanded_approved:
+                self._diagnostics.record(record.operation_id, "trace_disabled")
+                return "disabled"
             if sanitized.evaluation_payload is None:
                 sent = self._permissions.dispatch(sanitized, self._send)
             else:
@@ -585,68 +908,187 @@ class LangfuseTraceSink:
 
     def _send(self, record: TraceRecord, destination: str) -> None:
         transport = self._permissions.create_httpx_client()
-        client = Langfuse(
-            public_key=self._public_key,
-            secret_key=self._secret_key,
-            host=destination,
-            httpx_client=transport,
-            tracing_enabled=True,
-            flush_at=1,
-            flush_interval=1,
-        )
         try:
-            with client.start_as_current_observation(
-                as_type="chain",
-                name=record.name,
-                input={
-                    "operation_id": record.operation_id,
-                    **(
-                        {
-                            "evaluation": {
-                                "question": record.evaluation_payload.question,
-                                "source_ids": [
-                                    {"filename": filename, "chunk_id": chunk_id}
-                                    for filename, chunk_id in record.evaluation_payload.source_ids
-                                ],
-                            }
-                        }
-                        if record.evaluation_payload is not None
-                        else {}
-                    ),
-                },
-                level="ERROR" if record.status == "failed" else "DEFAULT",
-                metadata={"duration_ms": record.duration_ms},
-            ) as root:
-                for step in record.steps:
-                    with client.start_as_current_observation(
-                        as_type="span",
-                        name=step.name,
-                        level="ERROR" if step.status == "failed" else "DEFAULT",
-                        metadata={
-                            "duration_ms": step.duration_ms,
-                            "status": step.status,
-                            **(
-                                {"model_id": step.model_id}
-                                if step.model_id is not None
-                                else {}
-                            ),
-                            **(
-                                {"usage_details": dict(step.usage_details)}
-                                if step.usage_details
-                                else {}
-                            ),
-                        },
-                    ):
-                        pass
-                root.update(
-                    output={"status": record.status},
-                    metadata=(
-                        {"model_id": record.model_id}
-                        if record.model_id is not None
-                        else {}
-                    ),
+
+            def kv(key: str, value: Any) -> KeyValue:
+                if isinstance(value, bool):
+                    return KeyValue(key=key, value=AnyValue(bool_value=value))
+                if isinstance(value, int):
+                    return KeyValue(key=key, value=AnyValue(int_value=value))
+                if isinstance(value, float):
+                    return KeyValue(key=key, value=AnyValue(double_value=value))
+                return KeyValue(key=key, value=AnyValue(string_value=str(value)))
+
+            trace_id = bytes.fromhex(record.trace_id or record.operation_id)
+            root_span_id = bytes.fromhex(record.root_observation_id or ("1" * 16))
+            end_ns = record.timing.get("end_utc_ns")
+            start_ns = record.timing.get("start_utc_ns")
+            if not isinstance(end_ns, int):
+                end_ns = time.time_ns()
+            if not isinstance(start_ns, int):
+                start_ns = max(0, end_ns - record.duration_ms * 1_000_000)
+            root_attributes = [
+                kv("langfuse.observation.type", "chain"),
+                kv("langfuse.trace.metadata.operation_id", record.operation_id),
+                kv("langfuse.observation.metadata.status", record.status),
+                kv("langfuse.observation.metadata.duration_ms", record.duration_ms),
+            ]
+            if record.outcome is not None:
+                root_attributes.append(
+                    kv("langfuse.trace.output.outcome", record.outcome)
                 )
-            client.flush()
+            if record.sources:
+                root_attributes.append(
+                    kv(
+                        "langfuse.observation.metadata.sources",
+                        [
+                            {
+                                "source_ref": source["source_ref"],
+                                "rank": source["rank"],
+                                **(
+                                    {"similarity_score": source["similarity_score"]}
+                                    if source["similarity_score"] is not None
+                                    else {}
+                                ),
+                                "cited_claim_ordinals": list(
+                                    source["cited_claim_ordinals"]
+                                ),
+                            }
+                            for source in record.sources
+                        ],
+                    )
+                )
+            if record.evaluation_payload is not None:
+                root_attributes.append(
+                    kv(
+                        "langfuse.trace.metadata.evaluation",
+                        {
+                            "question": record.evaluation_payload.question,
+                            "source_ids": [
+                                {"filename": filename, "chunk_id": chunk_id}
+                                for filename, chunk_id in record.evaluation_payload.source_ids
+                            ],
+                        },
+                    )
+                )
+            root = Span(
+                trace_id=trace_id,
+                span_id=root_span_id,
+                name="question" if record.name == "question" else record.name,
+                start_time_unix_nano=start_ns,
+                end_time_unix_nano=end_ns,
+                attributes=root_attributes,
+                status=Status(
+                    code=(
+                        Status.STATUS_CODE_ERROR
+                        if record.status == "failed"
+                        else Status.STATUS_CODE_OK
+                    )
+                ),
+            )
+            child_spans: list[Span] = []
+            for index, step in enumerate(record.steps, start=1):
+                step_start = step.timing.get("start_utc_ns")
+                step_end = step.timing.get("end_utc_ns")
+                if not isinstance(step_start, int):
+                    step_start = max(0, end_ns - step.duration_ms * 1_000_000)
+                if not isinstance(step_end, int):
+                    step_end = max(step_start, end_ns)
+                observation_id = step.observation_id or f"{index + 1:016x}"
+                if re.fullmatch(r"[0-9a-f]{16}", observation_id) is None:
+                    observation_id = f"{index + 1:016x}"
+                attrs = [
+                    kv(
+                        "langfuse.observation.type",
+                        "generation"
+                        if step.name.startswith("model-call-")
+                        else "agent"
+                        if step.name in {"drafting", "verification"}
+                        else "retriever"
+                        if step.name == "retrieval"
+                        else "span",
+                    ),
+                    kv("langfuse.observation.metadata.status", step.status),
+                    kv("langfuse.observation.metadata.duration_ms", step.duration_ms),
+                ]
+                if step.model_id:
+                    attrs.append(kv("langfuse.observation.model.name", step.model_id))
+                if step.usage_details:
+                    attrs.append(
+                        kv(
+                            "langfuse.observation.usage_details",
+                            dict(step.usage_details),
+                        )
+                    )
+                child_spans.append(
+                    Span(
+                        trace_id=trace_id,
+                        span_id=bytes.fromhex(observation_id),
+                        parent_span_id=(
+                            bytes.fromhex(step.parent_id)
+                            if re.fullmatch(r"[0-9a-f]{16}", step.parent_id)
+                            else root_span_id
+                        ),
+                        name=step.name,
+                        start_time_unix_nano=step_start,
+                        end_time_unix_nano=step_end,
+                        attributes=attrs,
+                        status=Status(
+                            code=(
+                                Status.STATUS_CODE_ERROR
+                                if step.status == "failed"
+                                else Status.STATUS_CODE_OK
+                            )
+                        ),
+                    )
+                )
+            scope = ScopeSpans(
+                scope=InstrumentationScope(name="agentic-rag-knowledge-assistant"),
+                spans=[root, *child_spans],
+            )
+            resource_spans = ResourceSpans(
+                resource=Resource(
+                    attributes=[
+                        kv(
+                            "service.name",
+                            "agentic-rag-knowledge-assistant",
+                        )
+                    ]
+                ),
+                scope_spans=[scope],
+            )
+            request = ExportTraceServiceRequest(resource_spans=[resource_spans])
+            endpoint = destination.rstrip("/") + "/api/public/otel/v1/traces"
+            response = transport.post(
+                endpoint,
+                content=request.SerializeToString(),
+                headers={
+                    "Content-Type": "application/x-protobuf",
+                    "x-langfuse-ingestion-version": "4",
+                },
+                auth=(self._public_key or "", self._secret_key or ""),
+                timeout=5,
+            )
+            if response.status_code < 200 or response.status_code >= 300:
+                raise RuntimeError("OTLP endpoint rejected the trace export.")
+            if response.headers.get("content-type", "").startswith("application/json"):
+                try:
+                    result = response.json()
+                except ValueError:
+                    result = {}
+                if isinstance(result, dict):
+                    partial = result.get("partialSuccess") or result.get(
+                        "partial_success"
+                    )
+                    if (
+                        isinstance(partial, dict)
+                        and int(
+                            partial.get("rejectedSpans", 0)
+                            or partial.get("rejected_spans", 0)
+                            or 0
+                        )
+                        > 0
+                    ):
+                        raise RuntimeError("OTLP endpoint rejected part of the trace.")
         finally:
-            client.shutdown()
             transport.close()

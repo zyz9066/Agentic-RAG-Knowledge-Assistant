@@ -256,6 +256,11 @@ isolation with deterministic substitutes.
   identifiers, document text, credentials, and all other fields prohibited by
   Feature 001. The only exception for question and source identifiers is the
   explicitly selected evaluation-example case in FR-021.
+- **FR-017A**: Expanded question trace relationships and metadata require an
+  affirmative destination-bound renewal of the current metadata disclosure.
+  Legacy destination approval remains usable only for its unchanged scope.
+  The owner makes exactly one terminal export decision and never promotes
+  queueing or flush success to confirmed delivery.
 - **FR-018**: The system MUST provide an evaluation dataset of at least five
   questions: at least three answerable, at least one unanswerable, and at least
   one requiring multiple chunks or documents. Each MUST include expected

@@ -117,6 +117,11 @@ continues unchanged unless an internal extension is specified here.
   model arguments, results, document text or exceptions; generic framework
   spans are excluded. No contentful CrewAI AMP traces or unapproved framework
   telemetry may bypass the authorized Langfuse route.
+- Question traces are extended with controlled task/generation relationships,
+  actual chat-attempt timing and usage when available, opaque retrieved ranks,
+  and retrieved/cited roles. Legacy destination grants do not authorize these
+  expanded fields until an affirmative destination-bound v2 disclosure renewal.
+  The application owner alone finalizes and makes the one terminal export attempt.
 - Ordinary requests and all Feature 001 operations exclude questions,
   filenames, chunk IDs, document text and other previously prohibited data.
   For a specifically selected evaluation execution only, after disclosure of

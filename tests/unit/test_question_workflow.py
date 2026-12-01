@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from app.observability import TraceDiagnosticChannel, WorkflowTracer
 from app.question_errors import user_guidance
 from app.question_workflow import QuestionWorkflow
 from app.retrieval import Evidence, VersionedEvidence
@@ -111,6 +112,41 @@ def test_fabricated_citation_and_malformed_output_fail_closed(
     )
     assert malformed.status == "failed"
     assert malformed.error_code == "workflow_failed"
+
+
+def test_trace_records_one_generation_for_draft_and_one_for_verifier() -> None:
+    llm = StubLLM(
+        responses=[
+            _draft(
+                {
+                    "claim_id": "c1",
+                    "text": "The lake is north.",
+                    "citation_keys": ["E1"],
+                }
+            ),
+            _verification(
+                {
+                    "claim_id": "c1",
+                    "decision": "supported",
+                    "citation_keys": ["E1"],
+                }
+            ),
+        ]
+    )
+    diagnostics = TraceDiagnosticChannel()
+    tracer = WorkflowTracer(None, diagnostics)
+    operation_id = "a" * 32
+    with tracer.operation(operation_id, "question") as operation:
+        outcome = QuestionWorkflow(llm).run(
+            "Where is the lake?",
+            [_evidence("The lake is north.")],
+            trace_operation=operation,
+        )
+    record = tracer.get_record(operation_id)
+    assert outcome.status == "complete"
+    assert record is not None
+    model_calls = [step for step in record.steps if step.name.startswith("model-call-")]
+    assert [step.name for step in model_calls] == ["model-call-1", "model-call-2"]
 
 
 def test_empty_evidence_is_no_knowledge_without_model_calls() -> None:

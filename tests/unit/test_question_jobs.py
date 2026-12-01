@@ -4,9 +4,11 @@ from pathlib import Path
 import pytest
 
 from app.config import AppConfig
+from app.observability import TraceRecord, TraceStep
 from app.question_jobs import (
     QuestionJobRegistry,
     QuestionRequest,
+    TraceEnvelope,
     run_question_request,
 )
 from app.question_workflow import AnswerOutcome, Citation, SupportedClaim
@@ -39,6 +41,112 @@ def test_registry_rejects_overlap_and_correlates_results() -> None:
     assert snapshot.outcome == AnswerOutcome(status="complete")
 
 
+def test_trace_envelope_merge_rejects_wrong_request_and_sequence() -> None:
+    registry = QuestionJobRegistry(worker_timeout=10)
+    owner = registry._merge_trace_envelope
+    assert callable(owner)
+    registry.submit("session-a", "request-a", _delayed_outcome, 0.01)
+    job = registry._jobs["session-a"]
+    step = TraceStep(
+        operation_id="request-a",
+        parent_id="request-a",
+        name="retrieval",
+        status="success",
+        duration_ms=1,
+    )
+    envelope = TraceEnvelope(
+        kind="trace_update",
+        version=1,
+        request_id="request-b",
+        trace_id="request-a",
+        root_observation_id="1" * 16,
+        sequence=1,
+        observation=step,
+    )
+    assert not registry._merge_trace_envelope(job, envelope)
+
+
+def test_trace_envelope_merge_rejects_duplicate_and_wrong_sequence() -> None:
+    registry = QuestionJobRegistry(worker_timeout=10)
+    registry.submit("session-a", "request-a", _delayed_outcome, 0.01)
+    job = registry._jobs["session-a"]
+    step = TraceStep(
+        operation_id="request-a",
+        parent_id="request-a",
+        name="retrieval",
+        status="success",
+        duration_ms=1,
+    )
+    envelope = TraceEnvelope(
+        kind="trace_update",
+        version=1,
+        request_id="request-a",
+        trace_id="request-a",
+        root_observation_id="1" * 16,
+        sequence=1,
+        observation=step,
+    )
+    assert registry._merge_trace_envelope(job, envelope)
+    assert not registry._merge_trace_envelope(job, envelope)
+
+    out_of_order = TraceEnvelope(
+        kind="trace_update",
+        version=1,
+        request_id="request-a",
+        trace_id="request-a",
+        root_observation_id="1" * 16,
+        sequence=3,
+        observation=step,
+    )
+    assert not registry._merge_trace_envelope(job, out_of_order)
+
+
+def test_trace_loss_then_terminal_preserves_incomplete_state() -> None:
+    registry = QuestionJobRegistry(worker_timeout=10)
+    registry.submit("session-a", "request-a", _delayed_outcome, 0.01)
+    job = registry._jobs["session-a"]
+    loss = TraceEnvelope(
+        kind="trace_loss",
+        version=1,
+        request_id="request-a",
+        trace_id="request-a",
+        root_observation_id="1" * 16,
+        sequence=0,
+        loss_reason="worker_exception",
+    )
+    assert registry._merge_trace_envelope(job, loss)
+    terminal = TraceEnvelope(
+        kind="terminal",
+        version=1,
+        request_id="request-a",
+        trace_id="request-a",
+        root_observation_id="1" * 16,
+        sequence=1,
+        outcome=AnswerOutcome(status="failed", error_code="workflow_failed"),
+    )
+    assert registry._merge_trace_envelope(job, terminal)
+    assert not registry._merge_trace_envelope(job, terminal)
+
+
+def test_dispose_session_only_removes_session_owner_state() -> None:
+    registry = QuestionJobRegistry(worker_timeout=10)
+    registry.submit("session-a", "request-a", _delayed_outcome, 0.01)
+    registry.submit("session-b", "request-b", _delayed_outcome, 0.01)
+    session_b_owner = registry._jobs["session-b"].owner_trace
+    assert session_b_owner is not None
+    session_b_owner.trace_record = TraceRecord(
+        operation_id="request-b",
+        name="question",
+        status="success",
+        duration_ms=1,
+        model_id=None,
+        steps=(),
+    )
+    assert registry.dispose_session("session-a") == 1
+    assert registry.get_trace_view("session-a", "request-a") is None
+    assert registry.get_trace_view("session-b", "request-b") is not None
+
+
 def test_worker_deadline_terminates_and_marks_failure() -> None:
     registry = QuestionJobRegistry(worker_timeout=0.1)
 
@@ -48,9 +156,14 @@ def test_worker_deadline_terminates_and_marks_failure() -> None:
 
     assert snapshot is not None
     assert snapshot.state == "failed"
-    assert snapshot.outcome == AnswerOutcome(
-        status="failed", error_code="worker_timeout"
-    )
+    assert snapshot.outcome is not None
+    assert snapshot.outcome.status == "failed"
+    assert snapshot.outcome.error_code == "worker_timeout"
+    trace = registry.get_trace_view("session", "request")
+    assert trace is not None
+    assert trace.operation_id == "request"
+    assert trace.outcome == "failed"
+    assert trace.detail_state == "incomplete"
 
 
 def test_empty_index_returns_no_knowledge_without_loading_embeddings(

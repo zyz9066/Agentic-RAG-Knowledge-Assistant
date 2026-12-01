@@ -100,6 +100,36 @@ def _evidence_context(
     return "\n\n".join(rows), sources
 
 
+def _usage_snapshot(llm: Any) -> dict[str, int]:
+    history = getattr(llm, "call_usage_history", None)
+    if isinstance(history, tuple):
+        totals: dict[str, int] = {}
+        for usage in history:
+            if not isinstance(usage, dict):
+                continue
+            for key, value in usage.items():
+                if (
+                    isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and value >= 0
+                ):
+                    totals[key] = totals.get(key, 0) + value
+        if totals:
+            if "input_tokens" in totals or "output_tokens" in totals:
+                totals["total_tokens"] = totals.get("input_tokens", 0) + totals.get(
+                    "output_tokens", 0
+                )
+            return totals
+    last_usage = getattr(llm, "last_usage", {})
+    if isinstance(last_usage, dict):
+        return {
+            str(key): value
+            for key, value in last_usage.items()
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        }
+    return {}
+
+
 def _agent(llm: Any, role: str, goal: str, backstory: str) -> Agent:
     return Agent(
         role=role,
@@ -169,8 +199,20 @@ class _QuestionFlow(Flow[QuestionFlowState]):
             task.description = task.description.format(
                 question=self.state.question, evidence=evidence_text
             )
-            output = _run_crew(agent, task)
-            usage_details.update(getattr(self.state.llm, "last_usage", {}))
+            with (
+                operation.step(
+                    "model-call-1",
+                    model_id=model_id,
+                    usage_details=usage_details,
+                )
+                if operation
+                else nullcontext(),
+            ):
+                output = _run_crew(agent, task)
+                usage_details.update(_usage_snapshot(self.state.llm))
+            reset_usage = getattr(self.state.llm, "reset_call_usage_history", None)
+            if callable(reset_usage):
+                reset_usage()
             draft = output.pydantic
             if not isinstance(draft, DraftResult):
                 raise TypeError("Draft output was not structured.")
@@ -239,8 +281,17 @@ class _QuestionFlow(Flow[QuestionFlowState]):
                 draft=cited_draft.model_dump_json(),
                 evidence=evidence_text,
             )
-            output = _run_crew(agent, task)
-            usage_details.update(getattr(self.state.llm, "last_usage", {}))
+            with (
+                operation.step(
+                    "model-call-2",
+                    model_id=model_id,
+                    usage_details=usage_details,
+                )
+                if operation
+                else nullcontext()
+            ):
+                output = _run_crew(agent, task)
+                usage_details.update(_usage_snapshot(self.state.llm))
             verification = output.pydantic
             if not isinstance(verification, VerificationResult):
                 raise TypeError("Verification output was not structured.")
@@ -360,6 +411,9 @@ class QuestionWorkflow:
             return AnswerOutcome(status="failed", error_code="invalid_input")
         if not evidence:
             return AnswerOutcome(status="no_knowledge")
+        reset_usage = getattr(self.llm, "reset_call_usage_history", None)
+        if callable(reset_usage):
+            reset_usage()
         flow = _QuestionFlow(suppress_flow_events=True, tracing=False)
         try:
             flow.kickoff(
