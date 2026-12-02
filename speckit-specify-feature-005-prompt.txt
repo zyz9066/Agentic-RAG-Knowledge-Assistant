@@ -1,0 +1,170 @@
+/speckit-specify Create a specification for Feature 005: Assignment Verification and Submission Readiness using the following requirements.
+
+Feature Context
+
+- Use "Homework04_MLOps Assignment_ Agentic RAG Knowledge Assistant with CrewAI and Langfuse.md" as the assignment acceptance baseline.
+- Build on the existing knowledge upload, grounded question answering, evaluation-report skill, and Langfuse tracing features.
+- Reuse the existing specifications, evaluation dataset, test procedures, report skill, and trace-evidence contract.
+- Do not treat completed task checkboxes, mocked traces, or previous completion claims as proof of working behavior.
+- Existing progress-state, per-model-call tracing, worker-failure tracing, and browser-session cleanup gaps remain prerequisites governed by Features 002 and 004. Reference their requirements and tasks rather than creating a competing implementation or relaxing their acceptance criteria.
+- This specification defines repeatable verification and submission readiness. Creating the specification does not authorize live model execution, service operations, external trace export, destination inspection, evidence retention, or evaluation-report invocation.
+
+User Story 1, priority P1.
+
+As an assignment evaluator, I want a repeatable end-to-end verification procedure, so that I can confirm the application works in a clean supported environment and distinguish verified behavior from missing or blocked checks.
+
+Business Rules
+
+- Document dependencies, model preparation, configuration, launch, shutdown, and verification in an executable order.
+- Keep model preparation separate from application startup; preserve the existing no-automatic-model-download behavior.
+- Explain application-owned Ollama and occupied-port handling without automatically terminating an unrelated process.
+- Verify upload validation, indexing, retrieval, grounded answering, citations, insufficient-evidence handling, and visible processing feedback.
+- Use the existing five-question evaluation dataset: three single-source answerable questions, one unanswerable question, and one multi-document question.
+- Record the actual evaluated revision, relevant working-tree state, environment, commands or manual actions, outcomes, and limitations.
+- Distinguish deterministic fake-model tests from real-model observations and human judgments.
+- A skipped, blocked, unavailable, or unperformed check must never be reported as passed.
+- Preserve existing privacy, consent, citation freshness, bounded execution, and session-isolation requirements.
+
+Acceptance Criteria
+
+Scenario 1: Clean-environment application verification
+
+Given an evaluator has the documented prerequisites and explicitly authorizes any required model preparation or service operations,
+When they follow the setup and manual test procedure,
+Then they can start the UI, upload the bundled TXT and PDF samples, see their processing status, index them, submit a question, and receive a cited answer,
+And empty or unsupported files receive clear rejection messages,
+And the recorded results identify the environment, evaluated code state, and any failed or blocked step.
+
+Scenario 2: Processing feedback and request ownership
+
+Given indexed knowledge and a question submission,
+When runtime preparation and the agentic workflow execute,
+Then one visible progress indicator covers preparation and processing without simultaneous competing messages or an unexplained feedback gap,
+And progress changes without requiring a manual page refresh,
+And completion or failure clears the progress indicator,
+And repeated submission does not launch a second active request for the same session.
+
+Scenario 3: Evaluation against the expected-answer rubric
+
+Given the existing evaluation sources are indexed and a real local-model evaluation is explicitly authorized,
+When all five evaluation questions are executed and reviewed,
+Then each case records its actual answer or abstention, displayed citations, workflow status, and available elapsed time,
+And a reviewer records expected-point coverage, claim support, citation correctness, missing points, and abstention quality,
+And the multi-document case is assessed against both expected sources,
+And pending or unavailable judgments are not converted into passing scores.
+
+Scenario 4: Regression and lifecycle verification
+
+Given the existing offline tests and manual verification requirements,
+When the evaluated code state is checked,
+Then test outcomes and browser observations are recorded separately,
+And progress transitions, result replacement, source freshness, session-specific disposal, and failure guidance are checked against their existing specifications,
+And unresolved behavior or unverified browser/accessibility and platform checks remain explicit blockers or limitations rather than completion claims.
+
+User Story 2, priority P1.
+
+As the assignment evaluator, I want a successful question run linked to a persisted Langfuse trace and an explicitly requested evaluation report, so that the submission demonstrates real observability and honest evaluation.
+
+Business Rules
+
+- Reuse Feature 004's successful-run evidence contract and existing trace permissions.
+- Obtain separate authorization for the live model run, service operations, destination export and disclosed fields, destination inspection, and evidence retention as applicable.
+- Use non-sensitive, evaluator-accessible sample knowledge.
+- A qualifying trace must match the actual application request and include every required executed observation, including actual model attempts and any retries or conversions.
+- Include the approved sample question, source relationships, generation input/output metadata, model, timing, status, and usage where required and available, without exporting secrets or unauthorized content.
+- Missing provider usage must be labeled unavailable; it must not be fabricated or replaced with zero.
+- An operation ID, queued export, successful HTTP page load, or successful flush alone is not proof of persisted trace delivery.
+- Known loss of a required observation prevents the run from qualifying as successful evidence, even if the trace is persisted.
+- The application must remain usable when tracing is disabled or fails.
+- Generate the final evaluation report only after an explicit user invocation of the existing rag-evaluation-report skill after implementation and testing.
+- Do not invoke the report skill automatically from this feature, implementation commands, tests, upload, or question answering.
+- Use Homework 03 to inform metric selection when available; otherwise disclose its absence.
+
+Acceptance Criteria
+
+Scenario 5: Independently verified successful trace
+
+Given the required approvals, indexed evaluation sources, and a successful cited application answer,
+When an authorized evaluator independently inspects the corresponding Langfuse trace,
+Then retained sanitized evidence includes the actual trace identifier or URL, request correlation, evaluated code state, run time, answer/citations, observation coverage, and limitations,
+And it satisfies Feature 004's successful-run evidence contract,
+And destination-side evidence is not used to imply that unrelated requests or later revisions succeeded.
+
+Scenario 6: Missing approval or incomplete trace evidence
+
+Given authorization is absent, a destination cannot be inspected, or required observations are incomplete,
+When demonstration readiness is assessed,
+Then unauthorized actions do not execute,
+And definitive observed answer or instrumentation failures are recorded as failed,
+And otherwise missing or inconclusive evidence is recorded as unverified,
+And no fabricated trace identifier, screenshot, or success-shaped replacement is produced.
+
+Scenario 7: Explicit evaluation-report invocation
+
+Given the application has been implemented and tested and the user explicitly invokes rag-evaluation-report,
+When the existing skill reviews permitted specifications, test results, evaluation records, example configuration, and available trace summaries,
+Then it produces the Markdown evaluation report through its existing publication procedure,
+And applicable metrics are individually classified as measured, unavailable, or not applicable with evidence and explanations,
+And the report includes limitations, data-quality concerns, privacy considerations, and recommended next experiments,
+And replacing an existing report requires the approval already defined by Feature 003.
+
+Scenario 8: No automatic evaluation report
+
+Given setup, implementation, testing, upload, or question answering occurs,
+When the user has not explicitly requested rag-evaluation-report,
+Then the report skill is not invoked,
+And no final evaluation report is generated.
+
+User Story 3, priority P2.
+
+As the student, I want a verified submission inventory and a safe ZIP packaging procedure, so that the evaluator receives the required deliverables without credentials, private knowledge, or unrelated local files.
+
+Business Rules
+
+- Map each required assignment deliverable to its actual location and verification status.
+- Include runnable source, dependency manifests and lockfile, setup instructions, the four specification artifacts, and evidence of at least one specification iteration.
+- Preserve the canonical constitution location; document its relationship to the feature specifications instead of creating divergent copies.
+- Include the official CrewAI and Langfuse skills and the student-created skill in a manner consistent with their redistribution terms.
+- Include automated tests and recorded results, sample knowledge, the evaluation dataset and expected-answer rubric, qualifying successful-run trace evidence, and the explicitly generated evaluation report.
+- Provide .env.example with variable names and empty assignments only; document non-secret defaults and example values in the setup instructions.
+- Exclude real credentials, .env, private uploaded knowledge, local databases, model caches, virtual environments, unrelated logs, and unrelated files.
+- Package only approved submission content and do not overwrite an existing archive without approval.
+- Packaging must not send email, upload the archive, or imply that submission occurred.
+- Distinguish assignment-required blockers from optional enhancements and additional project-specific verification gates.
+
+Acceptance Criteria
+
+Scenario 9: Complete submission inventory
+
+Given all required verification and deliverables are available,
+When the submission inventory is reviewed,
+Then every assignment deliverable has a resolvable location and an evidence-backed status,
+And specification-iteration evidence describes an actual change rather than an invented development history,
+And no missing required artifact is classified as complete.
+
+Scenario 10: Safe archive preparation
+
+Given an approved complete inventory and permission to create the submission archive,
+When the documented packaging procedure is followed,
+Then a ZIP contains the intended evaluator-accessible deliverables,
+And excluded local data and credentials are absent,
+And the archive contents are checked before it is described as ready,
+And no email or remote submission occurs automatically.
+
+Scenario 11: Incomplete or stale submission evidence
+
+Given a required report or trace artifact is missing, verification failed, or relevant code changed after the recorded checks,
+When submission readiness is assessed,
+Then the missing, failed, or stale evidence is explicitly identified,
+And affected checks must be repeated or recorded as unverified,
+And an archive containing incomplete artifacts is not described as satisfying the assignment definition of done.
+
+Out of Scope
+
+- Replacing the existing RAG architecture, model provider, vector store, UI, or report skill.
+- Adding authentication, account management, conversation history, cloud deployment, or a new evaluation dashboard.
+- Duplicating or weakening Features 001-004 requirements to bypass unfinished work.
+- Automatically running live models, downloading models, enabling tracing, inspecting Langfuse, invoking the evaluation skill, or generating the final report.
+- Fabricating evaluation metrics, human judgments, test outcomes, trace evidence, or specification history.
+- Claiming formal accessibility certification or comprehensive prompt-injection immunity.
+- Automatically stopping unrelated processes, deleting user data, submitting email, or uploading the archive.
